@@ -2,7 +2,8 @@ import SwiftUI
 
 /// DJ-X100 などハンディ受信機の前面パネルに寄せたメイン画面。
 /// カードの積み重ねではなく、1枚のパネルとして組む。
-/// 上に表示部（状態行、大きな周波数、Sメーター）、下にキー部（機能キーとテンキー）を置く。
+/// 並びは「表示部 → 機能キー → 情報表示欄 → キー部（テンキー）」。
+/// 画面の高さの余りは情報表示欄が伸びて受け持つので、空白はできない。
 ///
 /// 余白と角丸の基準:
 /// - 外側の余白 16、節の間隔 12、キーの間隔 8
@@ -13,7 +14,6 @@ struct ReceiverView: View {
     @EnvironmentObject private var packStore: ParameterPackStore
     @ObservedObject var recorder: SessionRecorder
     var onShowSessions: () -> Void
-    var onImportPack: () -> Void
 
     // パネルの色。前面パネルらしく、画面全体で固定の濃色にする。
     private let bodyColor = Color(red: 0.07, green: 0.07, blue: 0.08)
@@ -28,13 +28,7 @@ struct ReceiverView: View {
             VStack(spacing: 12) {
                 displaySection
                 functionKeyRow
-                if let error = packStore.lastError {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                Spacer(minLength: 12)
+                infoSection
                 keypadSection
             }
             .padding(16)
@@ -45,7 +39,7 @@ struct ReceiverView: View {
 
     private var displaySection: some View {
         VStack(spacing: 8) {
-            // 状態行: 接続状態と方式名
+            // 状態行: 接続状態と方式名（方式名は読み込まれているときだけ出す）
             HStack(spacing: 8) {
                 Circle()
                     .fill(connectionColor)
@@ -54,9 +48,11 @@ struct ReceiverView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                 Spacer()
-                Text(modeName)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color(white: 0.65))
+                if let modeName {
+                    Text(modeName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color(white: 0.65))
+                }
             }
 
             // 同調の出どころと RSSI
@@ -97,28 +93,23 @@ struct ReceiverView: View {
                 }
             }
 
-            // 受信・保存の状態行
-            HStack(spacing: 8) {
-                if recorder.isRecording {
-                    Circle()
-                        .fill(Color.red)
-                        .frame(width: 8, height: 8)
-                    Text("保存中")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.red)
-                }
-                Text("受信 \(bleManager.receivedByteCount) byte")
-                    .font(.caption)
-                    .foregroundStyle(Color(white: 0.65))
-                Spacer()
-                if receiverState.isEnteringFrequency {
-                    Text("ENT: 確定 / CLR: 消去")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(entryColor)
-                } else {
-                    Text("保存 \(recorder.recordedByteCount) byte")
-                        .font(.caption)
-                        .foregroundStyle(Color(white: 0.65))
+            // 保存と直接入力の状態行（バイト数などの数値は情報表示欄へ出す）
+            if recorder.isRecording || receiverState.isEnteringFrequency {
+                HStack(spacing: 8) {
+                    if recorder.isRecording {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 8, height: 8)
+                        Text("保存中")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.red)
+                    }
+                    Spacer()
+                    if receiverState.isEnteringFrequency {
+                        Text("ENT: 確定 / CLR: 消去")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(entryColor)
+                    }
                 }
             }
         }
@@ -138,8 +129,8 @@ struct ReceiverView: View {
         }
     }
 
-    private var modeName: String {
-        packStore.currentPack?.displayName ?? "パック未読込"
+    private var modeName: String? {
+        packStore.currentPack?.displayName
     }
 
     private var rssiText: String {
@@ -194,7 +185,6 @@ struct ReceiverView: View {
                 }
             }
             functionKey(title: "セッション") { onShowSessions() }
-            functionKey(title: "パック読込") { onImportPack() }
         }
     }
 
@@ -217,6 +207,53 @@ struct ReceiverView: View {
                 .frame(height: 40)
         }
         .buttonStyle(PanelKeyStyle(background: keyColor))
+    }
+
+    // MARK: - 情報表示欄（表示部の続き。残りの高さはここが受け持つ）
+
+    /// 受信に関する情報を出す欄。方式の詳細、接続の詳細、受信・保存のバイト数を出す。
+    /// 将来は復号で得た情報（ID やコールサインなど）もここの行として増える前提で、
+    /// 行を上から積む形にしてある。画面の高さの余りはこの欄が伸びて受け、
+    /// 小さい画面では縮むので、空白やはみ出しは出ない。
+    private var infoSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            infoRow(label: "方式", value: modeName ?? "未設定")
+            if let pack = packStore.currentPack {
+                infoRow(label: "取り込み", value: "\(pack.captureRateHz) Hz")
+                infoRow(label: "チャンネル幅", value: "\(pack.channelWidthHz) Hz")
+                infoRow(label: "シンボル", value: "\(pack.symbolRateHz) Hz")
+            }
+            infoRow(label: "接続", value: connectionDetailText)
+            infoRow(label: "受信", value: "\(bleManager.receivedByteCount) byte")
+            infoRow(label: "保存", value: "\(recorder.recordedByteCount) byte")
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(displayColor, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color(white: 0.25), lineWidth: 1))
+    }
+
+    private func infoRow(label: String, value: String) -> some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color(white: 0.55))
+                .frame(width: 72, alignment: .leading)
+            Text(value)
+                .font(.caption.monospaced())
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            Spacer()
+        }
+    }
+
+    private var connectionDetailText: String {
+        if let rssi = bleManager.lastRSSI {
+            return "\(bleManager.connectionState.label)（\(rssi) dBm）"
+        }
+        return bleManager.connectionState.label
     }
 
     // MARK: - キー部（テンキー）

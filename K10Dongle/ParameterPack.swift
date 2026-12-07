@@ -42,7 +42,7 @@ final class ParameterPackStore: ObservableObject {
             let data = try Data(contentsOf: url)
             let pack = try JSONDecoder().decode(ParameterPack.self, from: data)
             guard pack.packFormatVersion == 1 else {
-                lastError = "未対応のパック形式バージョンです: \(pack.packFormatVersion)"
+                lastError = "未対応の方式データ形式です（バージョン: \(pack.packFormatVersion)）"
                 return
             }
             try FileManager.default.createDirectory(
@@ -52,7 +52,7 @@ final class ParameterPackStore: ObservableObject {
             currentPack = pack
             lastError = nil
         } catch {
-            lastError = "パックを読み込めませんでした: \(error.localizedDescription)"
+            lastError = "方式データを読み込めませんでした: \(error.localizedDescription)"
         }
     }
 

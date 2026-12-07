@@ -19,17 +19,17 @@ final class ReceiverState: ObservableObject {
     /// 受信中かどうか（notifyが届いている間の表示用）
     @Published var isReceiving: Bool = false
 
-    /// 直接入力中の数字。受信機の作法どおり、右詰めで保持する（単位は 100 Hz）。
+    /// 直接入力中の数字。受信機の作法どおり、右詰めで保持する（単位は 10 Hz）。
     @Published private(set) var entryDigits: String = ""
 
-    /// 表示桁数。100 Hz 単位で 8 桁（1160.0000 MHz まで）。
-    private let entryDigitCount = 8
+    /// 表示桁数。10 Hz 単位で 9 桁（小数以下5桁。6.25 kHz ステップの周波数まで表せる）。
+    private let entryDigitCount = 9
 
     var isEnteringFrequency: Bool { !entryDigits.isEmpty }
 
     var frequencyText: String {
         let mhz = frequencyHz / 1_000_000
-        return String(format: "%08.4f", mhz)
+        return String(format: "%010.5f", mhz)
     }
 
     /// 入力中の表示。まだ入っていない桁は "-" で示し、小数点は MHz の位置に固定する。
@@ -62,7 +62,7 @@ final class ReceiverState: ObservableObject {
     /// ENT: 入力を確定して周波数へ反映する。
     func commitEntry() {
         guard !entryDigits.isEmpty, let value = Double(entryDigits) else { return }
-        frequencyHz = value * 100
+        frequencyHz = value * 10
         entryDigits = ""
         applyFrequencyToDevice()
     }

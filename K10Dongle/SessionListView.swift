@@ -1,9 +1,13 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 保存済みセッションの一覧（日時・方式名・サイズ）。
+/// 方式データの読み込みもここから行う。
 struct SessionListView: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var packStore: ParameterPackStore
     @State private var sessions: [SessionInfo] = []
+    @State private var importingPack = false
 
     var body: some View {
         NavigationStack {
@@ -34,9 +38,39 @@ struct SessionListView: View {
             .navigationTitle("保存済みセッション")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("方式データ読込") { importingPack = true }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("閉じる") { dismiss() }
                 }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let pack = packStore.currentPack {
+                    Text("現在の方式データ: \(pack.displayName)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                        .padding(.vertical, 8)
+                }
+                if let error = packStore.lastError {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                        .padding(.vertical, 8)
+                }
+            }
+        }
+        .fileImporter(
+            isPresented: $importingPack,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                packStore.importPack(from: url)
             }
         }
         .onAppear { sessions = SessionStore.list() }
