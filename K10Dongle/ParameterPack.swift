@@ -64,8 +64,8 @@ final class ParameterPackStore: ObservableObject {
               let latest = files
                 .filter({ $0.pathExtension == "json" })
                 .sorted(by: {
-                    ($0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast)
-                        > ($1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast)
+                    ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast)
+                        > ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast)
                 }).first,
               let data = try? Data(contentsOf: latest),
               let pack = try? JSONDecoder().decode(ParameterPack.self, from: data)
