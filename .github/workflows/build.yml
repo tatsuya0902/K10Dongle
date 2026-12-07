@@ -1,0 +1,89 @@
+name: Build (unsigned IPA)
+
+# 署名なし IPA を作る。main への push で自動で回り、手動でも回せる。
+# Televa の build-ipa.yml と同じ形だが、K10Dongle は外部ライブラリが無い
+# ため pod install は無く、プロジェクト単体でビルドする。
+# 署名は一切しない（証明書・プロファイルは使わない）。
+# 固定リリースへの公開はまだ無い。リポジトリの置き場所が決まったら、
+# Televa と同じ形で足す。
+#
+# 版番号はこのワークフローの実行番号で数える（表示版は「0.<実行番号>」）。
+# このファイル名 (build.yml) は変えないこと。ファイル名が変わると
+# 数え直しになってしまう。
+
+on:
+  push:
+    branches: [main]
+    # 記録だけの変更ではビルドを回さない。
+    paths-ignore:
+      - 'BUILD-RESULT.md'
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    runs-on: macos-15-intel
+    # 成果物 zip に記録される時刻がビルド機の現地時刻（世界標準時）の
+    # 壁時計になり、解凍したときに日本時間とずれて見えるのを防ぐため、
+    # ジョブ全体を日本時間にする。あわせて、Televa と同じ Xcode 26.3 を
+    # 明示する（Intel 側のイメージのデフォルトは 16.4）。
+    env:
+      TZ: Asia/Tokyo
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set timezone to Asia/Tokyo
+        run: |
+          sudo systemsetup -settimezone "Asia/Tokyo"
+          systemsetup -gettimezone
+          date
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      # 版番号と IPA のファイル名をここで確定させる。
+      # 表示版は「0.<実行番号>」、内部のビルド番号も同じ数。
+      - name: Compute version and IPA name
+        run: |
+          NUM=${{ github.run_number }}
+          echo "APP_VERSION=0.$NUM" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$NUM" >> "$GITHUB_ENV"
+          echo "IPA_NAME=K10Dongle-unsigned-0.$NUM.ipa" >> "$GITHUB_ENV"
+          echo "Version: 0.$NUM (run ${{ github.run_number }})"
+
+      - name: Build (no code signing)
+        run: |
+          xcodebuild build \
+            -project K10Dongle.xcodeproj \
+            -scheme K10Dongle \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      # アプリ本体・リリース説明・IPA のファイル名の3か所へ同じ版番号を入れて、
+      # 「何を入れたか」が見分けられるようにする。
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R "build/DerivedData/Build/Products/Release-iphoneos/K10Dongle.app" build/Payload/
+          PLIST="build/Payload/K10Dongle.app/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$PLIST"
+          echo "CFBundleShortVersionString: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")"
+          echo "CFBundleVersion: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")"
+          cd build
+          zip -r "$IPA_NAME" Payload
+          ls -lh "$IPA_NAME"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: K10Dongle-unsigned-ipa
+          path: build/${{ env.IPA_NAME }}
+          if-no-files-found: error

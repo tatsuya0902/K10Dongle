@@ -1,0 +1,275 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		3EB39A5A1267E7AEA4A33C37 /* K10DongleApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97FC1DC606ED087FB354AE32 /* K10DongleApp.swift */; };
+		5537841038164C42BC57EFB8 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E27B126D5EA36412ED340AFC /* ContentView.swift */; };
+		9ED2BEBD80859625D2BC0646 /* ReceiverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F0B5D32C195A6CB2EC7666F /* ReceiverView.swift */; };
+		BABDCF7190C90566AED8A627 /* SessionListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A88CAEBE0BEAB879EA9C4B /* SessionListView.swift */; };
+		A520AEE2E2EB160E7BC6BC54 /* BLEManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCF4AEA24DFF540B02BB0CC4 /* BLEManager.swift */; };
+		AF40191C4ED6D403633C4EFF /* SessionRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30D0D8A24F66559EA898090 /* SessionRecorder.swift */; };
+		79645B72902DC2B038670A4A /* ParameterPack.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EBEC0F6CE93C6D91133D38A /* ParameterPack.swift */; };
+		926DB1980D33ED25C3BE81EA /* ReceiverState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B78FD02706B9F1A9599E292 /* ReceiverState.swift */; };
+		98B5F5E9BC938F291E6C85B9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4B05BA051ABBE5D707E90E58 /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		0E03D08D92ACE4D5462B12F9 /* K10Dongle.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = K10Dongle.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		97FC1DC606ED087FB354AE32 /* K10DongleApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = K10DongleApp.swift; sourceTree = "<group>"; };
+		E27B126D5EA36412ED340AFC /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		1F0B5D32C195A6CB2EC7666F /* ReceiverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiverView.swift; sourceTree = "<group>"; };
+		C0A88CAEBE0BEAB879EA9C4B /* SessionListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionListView.swift; sourceTree = "<group>"; };
+		CCF4AEA24DFF540B02BB0CC4 /* BLEManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BLEManager.swift; sourceTree = "<group>"; };
+		F30D0D8A24F66559EA898090 /* SessionRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecorder.swift; sourceTree = "<group>"; };
+		1EBEC0F6CE93C6D91133D38A /* ParameterPack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParameterPack.swift; sourceTree = "<group>"; };
+		5B78FD02706B9F1A9599E292 /* ReceiverState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiverState.swift; sourceTree = "<group>"; };
+		4B05BA051ABBE5D707E90E58 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		0A7B65F3D61EA26CC8672638 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		CCC2B8F1CAF28B69E673EBFF /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		162F4CE3CD32123D4F7000E6 = {
+			isa = PBXGroup;
+			children = (
+				D7BA8987641D8FF79C6544BB /* K10Dongle */,
+				BB362D10B5F4464AA215974B /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		D7BA8987641D8FF79C6544BB /* K10Dongle */ = {
+			isa = PBXGroup;
+			children = (
+				97FC1DC606ED087FB354AE32 /* K10DongleApp.swift */,
+				E27B126D5EA36412ED340AFC /* ContentView.swift */,
+				1F0B5D32C195A6CB2EC7666F /* ReceiverView.swift */,
+				C0A88CAEBE0BEAB879EA9C4B /* SessionListView.swift */,
+				CCF4AEA24DFF540B02BB0CC4 /* BLEManager.swift */,
+				F30D0D8A24F66559EA898090 /* SessionRecorder.swift */,
+				1EBEC0F6CE93C6D91133D38A /* ParameterPack.swift */,
+				5B78FD02706B9F1A9599E292 /* ReceiverState.swift */,
+				4B05BA051ABBE5D707E90E58 /* Assets.xcassets */,
+				0A7B65F3D61EA26CC8672638 /* Info.plist */,
+			);
+			path = K10Dongle;
+			sourceTree = "<group>";
+		};
+		BB362D10B5F4464AA215974B /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				0E03D08D92ACE4D5462B12F9 /* K10Dongle.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		BAEB1BE53F920E48351B62D6 /* K10Dongle */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CC3AB295C2DA9A89A8D5B983 /* Build configuration list for PBXNativeTarget "K10Dongle" */;
+			buildPhases = (
+				601E44164ABDFF481DF5BCBC /* Sources */,
+				CCC2B8F1CAF28B69E673EBFF /* Frameworks */,
+				692B00975527FCEF1A5E74AF /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = K10Dongle;
+			productName = K10Dongle;
+			productReference = 0E03D08D92ACE4D5462B12F9 /* K10Dongle.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		99878859AD4A65303C716383 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1500;
+				LastUpgradeCheck = 1500;
+				TargetAttributes = {
+					BAEB1BE53F920E48351B62D6 = {
+						CreatedOnToolsVersion = 15.0;
+					};
+				};
+			};
+			buildConfigurationList = A53657CE1C48A4371C4D5DF5 /* Build configuration list for PBXProject "K10Dongle" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+				ja,
+			);
+			mainGroup = 162F4CE3CD32123D4F7000E6;
+			productRefGroup = BB362D10B5F4464AA215974B /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				BAEB1BE53F920E48351B62D6 /* K10Dongle */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		692B00975527FCEF1A5E74AF /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				98B5F5E9BC938F291E6C85B9 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		601E44164ABDFF481DF5BCBC /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3EB39A5A1267E7AEA4A33C37 /* K10DongleApp.swift in Sources */,
+				5537841038164C42BC57EFB8 /* ContentView.swift in Sources */,
+				9ED2BEBD80859625D2BC0646 /* ReceiverView.swift in Sources */,
+				BABDCF7190C90566AED8A627 /* SessionListView.swift in Sources */,
+				A520AEE2E2EB160E7BC6BC54 /* BLEManager.swift in Sources */,
+				AF40191C4ED6D403633C4EFF /* SessionRecorder.swift in Sources */,
+				79645B72902DC2B038670A4A /* ParameterPack.swift in Sources */,
+				926DB1980D33ED25C3BE81EA /* ReceiverState.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		10BBC4A480242A9C286D79B2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_FAST_MATH = YES;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		67C8C2943C6831BEF7E34FCF /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_FAST_MATH = YES;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		13F3D1830D09E9A05CAEA39F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = K10Dongle/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = jp.tatsuya0902.k10dongle;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMBED_LIBRARIES = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+			};
+			name = Debug;
+		};
+		942C94CBCB675AC56B328A8B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = K10Dongle/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = jp.tatsuya0902.k10dongle;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMBED_LIBRARIES = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A53657CE1C48A4371C4D5DF5 /* Build configuration list for PBXProject "K10Dongle" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				10BBC4A480242A9C286D79B2 /* Debug */,
+				67C8C2943C6831BEF7E34FCF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CC3AB295C2DA9A89A8D5B983 /* Build configuration list for PBXNativeTarget "K10Dongle" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				13F3D1830D09E9A05CAEA39F /* Debug */,
+				942C94CBCB675AC56B328A8B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 99878859AD4A65303C716383 /* Project object */;
+}
