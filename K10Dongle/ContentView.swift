@@ -10,30 +10,23 @@ struct ContentView: View {
     @State private var importingPack = false
 
     var body: some View {
-        NavigationStack {
-            ReceiverView(recorder: recorder)
-                .navigationTitle("K10Dongle")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("セッション") { showingSessions = true }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("パック読込") { importingPack = true }
-                    }
-                }
-                .sheet(isPresented: $showingSessions) {
-                    SessionListView()
-                }
-                .fileImporter(
-                    isPresented: $importingPack,
-                    allowedContentTypes: [.json],
-                    allowsMultipleSelection: false
-                ) { result in
-                    if case .success(let urls) = result, let url = urls.first {
-                        packStore.importPack(from: url)
-                    }
-                }
+        ReceiverView(
+            recorder: recorder,
+            onShowSessions: { showingSessions = true },
+            onImportPack: { importingPack = true }
+        )
+        .preferredColorScheme(.dark)
+        .sheet(isPresented: $showingSessions) {
+            SessionListView()
+        }
+        .fileImporter(
+            isPresented: $importingPack,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                packStore.importPack(from: url)
+            }
         }
         .onAppear {
             packStore.restoreLastPack()
