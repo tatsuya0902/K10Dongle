@@ -126,10 +126,11 @@ final class SessionRecorder: ObservableObject {
         writeJSONLine(line, to: framesHandle)
     }
 
-    /// シンボル列の枠（種別 0x2D6）ごとの記録。StreamReceiver が呼ぶ。
+    /// シンボル列の枠（種別 728）ごとの記録。StreamReceiver が呼ぶ。
     /// CRC 不一致で捨てた枠は、crc = "ng" で、通し番号などを nil にして残す。
     /// - crc: "ok"（X25 一致）／"ffff"（CRC 欄が 0xFFFF で受理）／"ng"（不一致）
-    func appendStreamFrame(seq: UInt16?, position: UInt32?, droppedTotal: UInt32?,
+    /// - endPosition: シンボル通算位置（その枠の最後のシンボルまでの累計）
+    func appendStreamFrame(seq: UInt16?, endPosition: UInt32?, droppedTotal: UInt32?,
                            symbolCount: Int?, crc: String, payloadLength: Int,
                            rssi: Int?) {
         guard isRecording, let streamFramesHandle, let startedAt else { return }
@@ -140,7 +141,7 @@ final class SessionRecorder: ObservableObject {
             "rssi": (rssi.map { $0 as Any } ?? NSNull()),
         ]
         if let seq { line["seq"] = Int(seq) }
-        if let position { line["pos"] = Int(position) }
+        if let endPosition { line["pos"] = Int(endPosition) }
         if let droppedTotal { line["dropped"] = Int(droppedTotal) }
         if let symbolCount { line["symbols"] = symbolCount }
         writeJSONLine(line, to: streamFramesHandle)

@@ -9,9 +9,12 @@ import UniformTypeIdentifiers
 struct SessionListView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var packStore: ParameterPackStore
+    @EnvironmentObject private var bleManager: BLEManager
+    @EnvironmentObject private var streamController: StreamController
     @State private var sessions: [SessionInfo] = []
     @State private var importingPack = false
     @State private var exportTarget: SessionInfo?
+    @State private var dongleModeReleased = false
 
     var body: some View {
         NavigationStack {
@@ -60,22 +63,36 @@ struct SessionListView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                if let pack = packStore.currentPack {
-                    Text("現在の方式データ: \(pack.displayName)")
-                        .font(.footnote)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        Button("ドングルモード解除") {
+                            streamController.releaseDongleMode()
+                            dongleModeReleased = true
+                        }
+                        .disabled(bleManager.connectionState != .subscribed)
+                        if dongleModeReleased {
+                            Text("解除を送りました")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Text("本体が音を出さない状態（ドングルモード）を解除します。解除すると、本体は通常どおり音を出すようになります。接続中だけ押せます。")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal)
-                        .padding(.vertical, 8)
+                    if let pack = packStore.currentPack {
+                        Text("現在の方式データ: \(pack.displayName)")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let error = packStore.lastError {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
                 }
-                if let error = packStore.lastError {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal)
-                        .padding(.vertical, 8)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
             }
         }
         .fileImporter(

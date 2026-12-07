@@ -11,10 +11,12 @@ import Foundation
 /// ペイロードの先頭は各種別とも共通で、種別 u16le + サイズ u16le
 /// （サイズはペイロード全体から先頭4バイトを引いた値）。
 enum DongleProtocol {
-    /// 種別723: 取り込み制御（開始・停止・状態問い合わせ）
+    /// 種別723: 取り込み制御（開始・停止・状態問い合わせ・設定変更・
+    /// ドングルモード解除）
     static let captureControlType: UInt16 = 723
-    /// 種別726（0x2D6）: 本体から流れ続けるシンボル列の枠
-    static let streamType: UInt16 = 0x02D6
+    /// 種別728（0x2D8）: 本体から流れ続けるシンボル列の枠。
+    /// 726（0x2D6）はフラッシュ読み取りの返事に使われている別の種別。
+    static let streamType: UInt16 = 728
 
     // MARK: - CRC16-X25
 
@@ -49,15 +51,33 @@ enum DongleProtocol {
 
     // MARK: - 種別723（取り込み制御）
 
-    /// 723 の要求ペイロード。動作バイトは watch_live.py の cap723 で確認済み。
+    /// 723 の要求ペイロード。動作バイトは watch_live.py の cap723 と
+    /// 本体側の確定仕様（DONGLE-IMAGE11-RESULT.md）で確認済み。
     /// - 0: 停止
     /// - 1: 開始
-    /// - 0xFF: 状態問い合わせ
+    /// - 5: 設定変更（下の captureSettingsPayload を使う）
+    /// - 6: ドングルモード解除（BLE＝ポート2からのときだけ有効）
+    /// - 0xFF: 状態問い合わせ（ポート2から送ると生存の合図＝武装も兼ねる）
     static func captureControlPayload(action: UInt8) -> Data {
         var payload = Data()
         payload.appendLE(captureControlType)
         payload.appendLE(UInt16(4))
         payload.append(contentsOf: [action, 0, 0, 0])
+        return payload
+    }
+
+    /// 723 の動作5（設定変更）の要求ペイロード。
+    /// 並びは確定仕様のとおり、動作バイトの後に
+    /// +5 送信間隔 u16le（10ms 単位、1〜200）、+7 ペイロード最大 u8
+    /// （偶数、8〜112）。ポート2から送ると、値の変更に加えて
+    /// 生存の合図（武装）も兼ねる。
+    static func captureSettingsPayload(intervalTicks: UInt16, maxPayloadBytes: UInt8) -> Data {
+        var payload = Data()
+        payload.appendLE(captureControlType)
+        payload.appendLE(UInt16(4))
+        payload.append(5)
+        payload.appendLE(intervalTicks)
+        payload.append(maxPayloadBytes)
         return payload
     }
 
@@ -70,29 +90,33 @@ enum DongleProtocol {
         return bytes.u32LE(at: 4)
     }
 
-    // MARK: - 種別 0x2D6（シンボル列の枠）のパース
+    // MARK: - 種別 728（シンボル列の枠）のパース
     //
-    // ⚠ ここは仮定を含む。本体側の確定仕様（DONGLE-IMAGE11-RESULT.md）が
-    // まだ出ていないため、ペイロード内の並びは既存種別の流儀と依頼内容から
-    // 次のように仮定した。確定仕様が出たら、このファイルだけを直せばよい。
+    // 並びは本体側の確定仕様（DONGLE-IMAGE11-RESULT.md）のとおり。
     //
-    //   +0  種別 u16le = 0x02D6
+    //   +0  種別 u16le = 728
     //   +2  サイズ u16le（ペイロード全体 - 4）
     //   +4  通し番号 u16le
-    //   +6  シンボル通算位置 u32le（この枠の先頭シンボルの通算位置）
-    //   +10 捨てたシンボル数の累計 u32le（本体側で送り切れずに捨てた分）
-    //   +14 シンボルデータ（1バイトに2シンボル、下位ニブルが先）
+    //   +6  ペイロード長 u16le（シンボルデータのバイト数）
+    //   +8  シンボル通算位置 u32le（この枠の最後のシンボルまでの、
+    //       本体がリングへ書いたシンボル総数の累計）
+    //   +12 落としたシンボル数の累計 u32le（リングで上書きされて
+    //       送れなかった分）
+    //   +16 シンボルデータ（1バイトに2シンボル、下位ニブルが先。
+    //       この枠のシンボル数はペイロード長×2）
     //
     // シンボルの詰め方は watch_live.py の unpack_symbols で確認済み。
     // 1シンボルは4ビットで、下位2ビットが dibit、上位2ビットが信頼度。
 
-    /// 0x2D6 のペイロードを解釈した結果。
+    /// 種別728のペイロードを解釈した結果。
     struct StreamFrame {
         /// 枠の通し番号（16ビット。65535 の次は 0 に戻る）
         let sequence: UInt16
-        /// この枠の先頭シンボルの通算位置
-        let symbolPosition: UInt32
-        /// 本体側で捨てたシンボル数の累計
+        /// シンボルデータのバイト数（枠内のペイロード長フィールド）
+        let payloadLength: UInt16
+        /// この枠の最後のシンボルまでの通算位置（累計）
+        let symbolEndPosition: UInt32
+        /// 本体側で落としたシンボル数の累計
         let droppedTotal: UInt32
         /// 展開したシンボル列
         let symbols: [(dibit: UInt8, confidence: UInt8)]
@@ -113,17 +137,21 @@ enum DongleProtocol {
 
     static func parseStreamFrame(payload: Data) -> StreamFrame? {
         let bytes = [UInt8](payload)
-        guard bytes.count >= 14, bytes.u16LE(at: 0) == streamType else { return nil }
+        guard bytes.count >= 16, bytes.u16LE(at: 0) == streamType else { return nil }
+        let declaredLength = Int(bytes.u16LE(at: 6))
+        let available = bytes.count - 16
+        let dataLength = min(declaredLength, available)
         var symbols: [(dibit: UInt8, confidence: UInt8)] = []
-        symbols.reserveCapacity((bytes.count - 14) * 2)
-        for byte in bytes[14...] {
+        symbols.reserveCapacity(dataLength * 2)
+        for byte in bytes[16..<(16 + dataLength)] {
             symbols.append(unpackSymbol(nibble: byte & 0x0F))
             symbols.append(unpackSymbol(nibble: byte >> 4))
         }
         return StreamFrame(
             sequence: bytes.u16LE(at: 4),
-            symbolPosition: bytes.u32LE(at: 6),
-            droppedTotal: bytes.u32LE(at: 10),
+            payloadLength: bytes.u16LE(at: 6),
+            symbolEndPosition: bytes.u32LE(at: 8),
+            droppedTotal: bytes.u32LE(at: 12),
             symbols: symbols)
     }
 

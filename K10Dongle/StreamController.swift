@@ -1,16 +1,27 @@
 import Foundation
 
-/// 本体からのシンボル列の流し（種別 0x2D6 の自発送信）の開始・停止と、
-/// 生存の合図を担う。
+/// 本体からのシンボル列の流し（種別 728 の自発送信）の開始・停止と、
+/// 生存の合図を担う。手順は本体側の確定仕様
+/// （DONGLE-IMAGE11-RESULT.md）のとおり。
 ///
-/// - 開始と停止は種別723で行う（開始 = 動作 1、停止 = 動作 0）
+/// - 開始手順は「種別723の動作1（開始）→ 動作5（設定変更）→ 以後は
+///   動作 0xFF を約2秒ごと」。動作5は本番設定（送信間隔 4＝40ms、
+///   ペイロード最大 112）を送り、ポート2から送ることで生存の合図の
+///   武装も兼ねる
+/// - 取り込みを再開始すると武装が解けるため、開始のたびに動作5まで
+///   送り直す。再接続時の流し直しも同じ手順
 /// - 流している間は、種別723の状態問い合わせ（動作 0xFF）を約2秒ごとに
 ///   送る。本体は合図が5秒途絶えると自動で止まる仕様なので、この問い
 ///   合わせが生存の合図を兼ねる
+/// - 停止は種別723の動作 0
 /// - 状態は 723 の応答フラグで判定する（0 = 停止中、0以外 = 取り込み中）
 /// - 接続が切れたら合図を止める。再接続したら、本人が開始したままの
 ///   意図が残っていれば、開始から流し直す
 final class StreamController: ObservableObject {
+    /// 動作5で送る本番設定。送信間隔は10ms単位で 4（= 40ms）。
+    static let settingsIntervalTicks: UInt16 = 4
+    /// 動作5で送る本番設定。ペイロード最大（バイト）。
+    static let settingsMaxPayloadBytes: UInt8 = 112
     /// 本体が流しているかどうか（723 の応答で確認できた状態）
     @Published private(set) var isStreaming = false
     /// 開始の意図があるかどうか。切断をまたいでも保持し、
@@ -33,7 +44,7 @@ final class StreamController: ObservableObject {
     func startStreaming() {
         wantsStreaming = true
         onStartRequested?()
-        sendAction(1)
+        beginCapture()
         startKeepalive()
     }
 
@@ -44,6 +55,14 @@ final class StreamController: ObservableObject {
         sendAction(0)
     }
 
+    /// ドングルモード（本体が音を出さない状態）を解除する。
+    /// 種別723の動作6を送る。BLE（ポート2）からのときだけ有効で、
+    /// 解除すると本体は通常どおり音を出すようになる。
+    /// セッション画面の管理操作から呼ばれる。
+    func releaseDongleMode() {
+        sendAction(6)
+    }
+
     // MARK: - 接続の変化
 
     /// 購読が成立した（接続した、または再接続した）ときに呼ばれる。
@@ -51,7 +70,7 @@ final class StreamController: ObservableObject {
     /// 問い合わせて表示を本体に合わせる。
     func handleSubscribed() {
         if wantsStreaming {
-            sendAction(1)
+            beginCapture()
             startKeepalive()
         } else {
             sendAction(0xFF)
@@ -85,6 +104,15 @@ final class StreamController: ObservableObject {
     }
 
     // MARK: - 内部
+
+    /// 開始の手順。動作1（開始）の直後に動作5（設定変更）を送る。
+    /// 取り込みの再開始で武装が解けるため、開始のたびにこの順で送る。
+    private func beginCapture() {
+        sendAction(1)
+        sendPayload?(DongleProtocol.captureSettingsPayload(
+            intervalTicks: Self.settingsIntervalTicks,
+            maxPayloadBytes: Self.settingsMaxPayloadBytes))
+    }
 
     private func sendAction(_ action: UInt8) {
         sendPayload?(DongleProtocol.captureControlPayload(action: action))

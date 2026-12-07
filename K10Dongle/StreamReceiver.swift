@@ -1,17 +1,21 @@
 import Foundation
 
-/// 本体から届く枠の振り分けと、シンボル列（種別 0x2D6）の受け処理を担う。
+/// 本体から届く枠の振り分けと、シンボル列（種別 728）の受け処理を担う。
 ///
 /// - 受信バイト列は DongleDeframer で枠に切り直し、CRC を検証する。
 ///   CRC 不一致の枠は数えて捨てる
 /// - 種別723の応答は StreamController へ渡す
-/// - 種別 0x2D6 は欠けの集計をし、セッション保存へ
+/// - 種別 728 は欠けの集計をし、セッション保存へ
 ///   （stream_frames.jsonl と frames.jsonl）書き出す
 ///
 /// 欠けの集計は2種類を分けて数える。
 /// - 枠の欠け: 通し番号の飛び。BLE の転送で枠が届かなかった分
-/// - 取りこぼし: シンボル通算位置の飛び。本体側で取り込みが
-///   間に合わなかった分。枠内の「捨てた累計」の増分とも突き合わせる
+/// - 取りこぼし: 本体側で落としたシンボル。枠内の「落とした累計」の
+///   増分で数えるのが本筋で、シンボル通算位置（枠末尾までの累計）の
+///   連続性でも確かめる。前の枠の通算位置＋この枠のシンボル数＋
+///   落とした累計の増分と、この枠の通算位置が一致しない分は、
+///   届かなかった枠が運んでいたシンボルなど、累計で説明できない
+///   飛びとして別に数える
 final class StreamReceiver: ObservableObject {
     // 表示用。内部カウンタを 0.25 秒ごとにまとめて写す。
     @Published private(set) var framesReceived = 0
@@ -41,7 +45,7 @@ final class StreamReceiver: ObservableObject {
 
     // 追跡状態（最後に受けた枠の値）
     private var lastSequence: UInt16?
-    private var nextSymbolPosition: UInt32?
+    private var lastEndPosition: UInt32?
     private var lastDroppedTotal: UInt32?
 
     private var lastPublishedAt = Date.distantPast
@@ -69,7 +73,7 @@ final class StreamReceiver: ObservableObject {
             if !frame.crcValid {
                 countCRC += 1
                 recorder?.appendStreamFrame(
-                    seq: nil, position: nil, droppedTotal: nil, symbolCount: nil,
+                    seq: nil, endPosition: nil, droppedTotal: nil, symbolCount: nil,
                     crc: "ng", payloadLength: frame.payload.count,
                     rssi: rssiProvider?())
                 changed = true
@@ -97,7 +101,7 @@ final class StreamReceiver: ObservableObject {
     /// カウンタもその回の分だけに数え直す。
     func resetTracking() {
         lastSequence = nil
-        nextSymbolPosition = nil
+        lastEndPosition = nil
         lastDroppedTotal = nil
         countFrames = 0
         countCRC = 0
@@ -118,9 +122,8 @@ final class StreamReceiver: ObservableObject {
         countFrames += 1
         countSymbols += frame.symbolCount
 
-        // 通し番号の飛び（BLE 側の欠け）と、通算位置の飛び
-        // （本体側の取りこぼし）を分けて数える。
-        // 重複や古い枠は位置の追跡に混ぜない。
+        // 通し番号の飛び（BLE 側の欠け）と、本体側の取りこぼしを
+        // 分けて数える。重複や古い枠は位置の追跡に混ぜない。
         var trackPosition = true
         if let last = lastSequence {
             let diff = frame.sequence &- last
@@ -134,8 +137,24 @@ final class StreamReceiver: ObservableObject {
         lastSequence = frame.sequence
 
         if trackPosition {
-            if let expected = nextSymbolPosition {
-                let delta = frame.symbolPosition &- expected
+            // 本体側で落とした数は、枠内の「落とした累計」の増分で数える。
+            var droppedDelta: UInt32 = 0
+            if let lastDropped = lastDroppedTotal {
+                let delta = frame.droppedTotal &- lastDropped
+                if delta < 0x8000_0000 {
+                    droppedDelta = delta
+                    countDroppedByCounter += Int(delta)
+                }
+            }
+            lastDroppedTotal = frame.droppedTotal
+
+            // 通算位置は「この枠の最後のシンボルまでの累計」。
+            // 前の枠の通算位置＋この枠のシンボル数＋落とした累計の増分と
+            // 一致するはずで、余った飛びは累計で説明できない分
+            // （届かなかった枠が運んでいたシンボルなど）として数える。
+            if let lastEnd = lastEndPosition {
+                let expected = lastEnd &+ UInt32(frame.symbolCount) &+ droppedDelta
+                let delta = frame.symbolEndPosition &- expected
                 if delta != 0 {
                     if delta < 0x8000_0000 {
                         countDroppedByPosition += Int(delta)
@@ -146,20 +165,12 @@ final class StreamReceiver: ObservableObject {
                     }
                 }
             }
-            nextSymbolPosition = frame.symbolPosition &+ UInt32(frame.symbolCount)
-
-            if let lastDropped = lastDroppedTotal {
-                let delta = frame.droppedTotal &- lastDropped
-                if delta < 0x8000_0000 {
-                    countDroppedByCounter += Int(delta)
-                }
-            }
-            lastDroppedTotal = frame.droppedTotal
+            lastEndPosition = frame.symbolEndPosition
         }
 
         let rssi = rssiProvider?()
         recorder?.appendStreamFrame(
-            seq: frame.sequence, position: frame.symbolPosition,
+            seq: frame.sequence, endPosition: frame.symbolEndPosition,
             droppedTotal: frame.droppedTotal, symbolCount: frame.symbolCount,
             crc: crcFieldWasFFFF ? "ffff" : "ok",
             payloadLength: payloadLength, rssi: rssi)
@@ -217,6 +228,9 @@ final class StreamReceiver: ObservableObject {
         crcFailures = countCRC
         totalSymbols = countSymbols
         bleLostFrames = countLost
-        deviceDroppedSymbols = countDroppedByPosition
+        // 表示の「取りこぼし」は本体側で落とした数なので、
+        // 枠内の「落とした累計」の増分で数えた値を使う。
+        // 通算位置の連続性から求めた残りの飛びは集計（summary）にだけ残す。
+        deviceDroppedSymbols = countDroppedByCounter
     }
 }
