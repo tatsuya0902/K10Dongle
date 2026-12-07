@@ -240,9 +240,9 @@ struct ReceiverView: View {
 
     // MARK: - 情報表示欄（表示部の続き。残りの高さはここが受け持つ）
 
-    /// 受信に関する情報を出す欄。方式の詳細、接続の詳細、受信・保存のバイト数と、
-    /// シンボル列を受けている間はその受け具合（受信枠、欠け、取りこぼし、
-    /// CRC不一致）を出す。
+    /// 受信に関する情報を出す欄。方式の詳細、接続の詳細、本体の取り込み状態
+    /// （種別723の応答から）、受信・保存のバイト数と、シンボル列を受けている
+    /// 間はその受け具合（受信枠、欠け、取りこぼし、CRC不一致）を出す。
     /// 将来は復号で得た情報（ID やコールサインなど）もここの行として増える前提で、
     /// 行を上から積む形にしてある。画面の高さの余りはこの欄が伸びて受け、
     /// 小さい画面では縮むので、空白やはみ出しは出ない。
@@ -255,6 +255,10 @@ struct ReceiverView: View {
                 infoRow(label: "シンボル", value: "\(pack.symbolRateHz) Hz")
             }
             infoRow(label: "接続", value: connectionDetailText)
+            if streamController.lastStatusFlag != nil || streamController.wantsStreaming
+                || streamController.isStreaming {
+                infoRow(label: "本体", value: deviceStateText)
+            }
             infoRow(label: "受信", value: "\(bleManager.receivedByteCount) byte")
             infoRow(label: "保存", value: "\(recorder.recordedByteCount) byte")
             if streamReceiver.framesReceived > 0 || streamController.isStreaming
@@ -286,6 +290,12 @@ struct ReceiverView: View {
                 .lineLimit(1)
             Spacer()
         }
+    }
+
+    /// 種別723の応答フラグから見た、本体の取り込み状態。
+    private var deviceStateText: String {
+        guard let flag = streamController.lastStatusFlag else { return "未確認" }
+        return flag != 0 ? "取り込み中" : "停止中"
     }
 
     private var connectionDetailText: String {

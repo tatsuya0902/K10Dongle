@@ -18,6 +18,14 @@ enum DongleProtocol {
     /// 726（0x2D6）はフラッシュ読み取りの返事に使われている別の種別。
     static let streamType: UInt16 = 728
 
+    /// ペイロード先頭の種別（u16le）。2バイト未満なら nil。
+    /// 受信した枠の振り分けに使う。
+    static func payloadType(_ payload: Data) -> UInt16? {
+        let bytes = [UInt8](payload)
+        guard bytes.count >= 2 else { return nil }
+        return bytes.u16LE(at: 0)
+    }
+
     // MARK: - CRC16-X25
 
     static func crc16X25(_ data: Data) -> UInt16 {

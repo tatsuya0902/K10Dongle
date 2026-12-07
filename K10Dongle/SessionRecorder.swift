@@ -8,6 +8,7 @@ import Foundation
 /// - chunks.jsonl      : notify チャンクごとの時刻・長さ・RSSI
 /// - frames.jsonl      : フレーム単位の記録（シンボル列を展開したもの）
 /// - stream_frames.jsonl: シンボル列の枠ごとの記録（通し番号・通算位置・CRC）
+/// - control_frames.jsonl: シンボル列以外の枠の記録（種別723の応答など）
 /// - summary.json      : 停止時に書く欠け集計（streamSummaryProvider が返す）
 ///
 /// 生バイト列は意味づけせずそのまま残す。枠の切り分けと集計は
@@ -28,6 +29,7 @@ final class SessionRecorder: ObservableObject {
     private var chunksHandle: FileHandle?
     private var framesHandle: FileHandle?
     private var streamFramesHandle: FileHandle?
+    private var controlFramesHandle: FileHandle?
     private var startedAt: Date?
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
@@ -60,13 +62,15 @@ final class SessionRecorder: ObservableObject {
         let metaData = try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
         try metaData.write(to: dir.appendingPathComponent("meta.json"))
 
-        for file in ["stream.bin", "chunks.jsonl", "frames.jsonl", "stream_frames.jsonl"] {
+        for file in ["stream.bin", "chunks.jsonl", "frames.jsonl", "stream_frames.jsonl",
+                     "control_frames.jsonl"] {
             FileManager.default.createFile(atPath: dir.appendingPathComponent(file).path, contents: nil)
         }
         streamHandle = try FileHandle(forWritingTo: dir.appendingPathComponent("stream.bin"))
         chunksHandle = try FileHandle(forWritingTo: dir.appendingPathComponent("chunks.jsonl"))
         framesHandle = try FileHandle(forWritingTo: dir.appendingPathComponent("frames.jsonl"))
         streamFramesHandle = try FileHandle(forWritingTo: dir.appendingPathComponent("stream_frames.jsonl"))
+        controlFramesHandle = try FileHandle(forWritingTo: dir.appendingPathComponent("control_frames.jsonl"))
 
         sessionDirectory = dir
         startedAt = Date()
@@ -84,13 +88,15 @@ final class SessionRecorder: ObservableObject {
                withJSONObject: summary, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: dir.appendingPathComponent("summary.json"))
         }
-        for handle in [streamHandle, chunksHandle, framesHandle, streamFramesHandle] {
+        for handle in [streamHandle, chunksHandle, framesHandle, streamFramesHandle,
+                       controlFramesHandle] {
             try? handle?.close()
         }
         streamHandle = nil
         chunksHandle = nil
         framesHandle = nil
         streamFramesHandle = nil
+        controlFramesHandle = nil
         sessionDirectory = nil
         startedAt = nil
         currentSessionName = nil
@@ -145,6 +151,24 @@ final class SessionRecorder: ObservableObject {
         if let droppedTotal { line["dropped"] = Int(droppedTotal) }
         if let symbolCount { line["symbols"] = symbolCount }
         writeJSONLine(line, to: streamFramesHandle)
+    }
+
+    /// シンボル列（種別 728）以外の枠の記録。StreamReceiver が呼ぶ。
+    /// 種別723の応答は flag（+4 の u32。0 = 停止中、0以外 = 取り込み中）も
+    /// 残す。それ以外の種別は種別だけを残す。
+    /// - crc: "ok"（X25 一致）／"ffff"（CRC 欄が 0xFFFF で受理）／"ng"（不一致）
+    func appendControlFrame(type: UInt16, flag: UInt32?, crc: String,
+                            payloadLength: Int, rssi: Int?) {
+        guard isRecording, let controlFramesHandle, let startedAt else { return }
+        var line: [String: Any] = [
+            "tMs": Int(Date().timeIntervalSince(startedAt) * 1000),
+            "type": Int(type),
+            "crc": crc,
+            "payloadLen": payloadLength,
+            "rssi": (rssi.map { $0 as Any } ?? NSNull()),
+        ]
+        if let flag { line["flag"] = Int(flag) }
+        writeJSONLine(line, to: controlFramesHandle)
     }
 
     private func writeJSONLine(_ object: [String: Any], to handle: FileHandle) {

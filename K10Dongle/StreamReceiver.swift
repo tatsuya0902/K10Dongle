@@ -2,11 +2,18 @@ import Foundation
 
 /// 本体から届く枠の振り分けと、シンボル列（種別 728）の受け処理を担う。
 ///
-/// - 受信バイト列は DongleDeframer で枠に切り直し、CRC を検証する。
-///   CRC 不一致の枠は数えて捨てる
-/// - 種別723の応答は StreamController へ渡す
+/// - 受信バイト列は DongleDeframer で枠に切り直し、CRC を検証する
+/// - 枠はまず種別で振り分ける。流している間は、生存の合図
+///   （種別723の動作 0xFF）への状態の返事（種別723）が約2秒ごとに
+///   返ってくるため、シンボル列（種別 728）の間に返事の枠が混ざる
+/// - 種別723の返事は状態の応答として StreamController へ渡し、
+///   セッション保存へも残す（control_frames.jsonl）。流しの欠け集計や
+///   CRC 不一致の数には混ぜない
 /// - 種別 728 は欠けの集計をし、セッション保存へ
-///   （stream_frames.jsonl と frames.jsonl）書き出す
+///   （stream_frames.jsonl と frames.jsonl）書き出す。CRC 不一致で
+///   捨てるのはこの種別の枠だけを数える
+/// - それ以外の種別は、壊れた枠として数えず静かに無視する
+///   （記録には種別だけ残す）
 ///
 /// 欠けの集計は2種類を分けて数える。
 /// - 枠の欠け: 通し番号の飛び。BLE の転送で枠が届かなかった分
@@ -70,18 +77,37 @@ final class StreamReceiver: ObservableObject {
         captureBaselineIfNeeded()
         var changed = false
         for frame in deframer.feed(data) {
+            // まず種別で振り分ける。CRC の数え方と記録先は種別ごとに決まる。
+            let type = DongleProtocol.payloadType(frame.payload)
             if !frame.crcValid {
-                countCRC += 1
-                recorder?.appendStreamFrame(
-                    seq: nil, endPosition: nil, droppedTotal: nil, symbolCount: nil,
-                    crc: "ng", payloadLength: frame.payload.count,
-                    rssi: rssiProvider?())
+                switch type {
+                case DongleProtocol.captureControlType:
+                    // 種別723の返事は、CRC が合わなくても流しの
+                    // CRC 不一致には数えない。中身は信用できないので
+                    // 状態としては扱わず、記録だけ残す。
+                    recorder?.appendControlFrame(
+                        type: DongleProtocol.captureControlType, flag: nil,
+                        crc: "ng", payloadLength: frame.payload.count,
+                        rssi: rssiProvider?())
+                case .some(let other) where other != DongleProtocol.streamType:
+                    // それ以外の種別も、壊れた枠として数えず種別だけ残す。
+                    recorder?.appendControlFrame(
+                        type: other, flag: nil, crc: "ng",
+                        payloadLength: frame.payload.count,
+                        rssi: rssiProvider?())
+                default:
+                    // 種別 728（と、種別が読めない枠）は従来どおり
+                    // 流しの CRC 不一致として数え、記録する。
+                    countCRC += 1
+                    recorder?.appendStreamFrame(
+                        seq: nil, endPosition: nil, droppedTotal: nil, symbolCount: nil,
+                        crc: "ng", payloadLength: frame.payload.count,
+                        rssi: rssiProvider?())
+                }
                 changed = true
                 continue
             }
-            let bytes = [UInt8](frame.payload)
-            guard bytes.count >= 2 else { continue }
-            switch bytes.u16LE(at: 0) {
+            switch type {
             case DongleProtocol.streamType:
                 if let stream = DongleProtocol.parseStreamFrame(payload: frame.payload) {
                     handleStreamFrame(stream, crcFieldWasFFFF: frame.crcFieldWasFFFF,
@@ -89,8 +115,24 @@ final class StreamReceiver: ObservableObject {
                     changed = true
                 }
             case DongleProtocol.captureControlType:
+                // 状態の応答。StreamController がフラグ（+4 の u32）で
+                // 取り込み状態を判定する。記録にもフラグごと残す。
                 onControlResponse?(frame.payload)
-            default:
+                recorder?.appendControlFrame(
+                    type: DongleProtocol.captureControlType,
+                    flag: DongleProtocol.captureControlFlag(from: frame.payload),
+                    crc: frame.crcFieldWasFFFF ? "ffff" : "ok",
+                    payloadLength: frame.payload.count,
+                    rssi: rssiProvider?())
+                changed = true
+            case .some(let other):
+                // それ以外の種別は静かに無視する。記録には種別だけ残す。
+                recorder?.appendControlFrame(
+                    type: other, flag: nil,
+                    crc: frame.crcFieldWasFFFF ? "ffff" : "ok",
+                    payloadLength: frame.payload.count,
+                    rssi: rssiProvider?())
+            case nil:
                 break
             }
         }
