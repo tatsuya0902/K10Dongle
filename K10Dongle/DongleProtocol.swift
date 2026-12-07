@@ -1,0 +1,232 @@
+import Foundation
+
+/// 本体（dongle 系ファーム）との枠プロトコル。
+///
+/// 枠の外形は CPS と同じで、資料と既存クライアント
+/// （kongo-tools/ble_step2_read720.py、watch_live.py）で裏が取れている。
+///   AB CD + 長さ u16le（ペイロードのバイト数） + ペイロード
+///   + CRC16-X25（ペイロード全体） u16le + DC BA
+/// BLE 経由（ポート2）では XOR はかからない。有線 USB では XOR がかかる。
+///
+/// ペイロードの先頭は各種別とも共通で、種別 u16le + サイズ u16le
+/// （サイズはペイロード全体から先頭4バイトを引いた値）。
+enum DongleProtocol {
+    /// 種別723: 取り込み制御（開始・停止・状態問い合わせ）
+    static let captureControlType: UInt16 = 723
+    /// 種別726（0x2D6）: 本体から流れ続けるシンボル列の枠
+    static let streamType: UInt16 = 0x02D6
+
+    // MARK: - CRC16-X25
+
+    static func crc16X25(_ data: Data) -> UInt16 {
+        var crc: UInt16 = 0xFFFF
+        for byte in data {
+            crc ^= UInt16(byte)
+            for _ in 0..<8 {
+                if crc & 1 != 0 {
+                    crc = (crc >> 1) ^ 0x8408
+                } else {
+                    crc >>= 1
+                }
+            }
+        }
+        return ~crc & 0xFFFF
+    }
+
+    // MARK: - 枠の組み立て
+
+    static func buildFrame(payload: Data) -> Data {
+        var frame = Data([0xAB, 0xCD])
+        frame.append(UInt8(payload.count & 0xFF))
+        frame.append(UInt8((payload.count >> 8) & 0xFF))
+        frame.append(payload)
+        let crc = crc16X25(payload)
+        frame.append(UInt8(crc & 0xFF))
+        frame.append(UInt8((crc >> 8) & 0xFF))
+        frame.append(contentsOf: [0xDC, 0xBA])
+        return frame
+    }
+
+    // MARK: - 種別723（取り込み制御）
+
+    /// 723 の要求ペイロード。動作バイトは watch_live.py の cap723 で確認済み。
+    /// - 0: 停止
+    /// - 1: 開始
+    /// - 0xFF: 状態問い合わせ
+    static func captureControlPayload(action: UInt8) -> Data {
+        var payload = Data()
+        payload.appendLE(captureControlType)
+        payload.appendLE(UInt16(4))
+        payload.append(contentsOf: [action, 0, 0, 0])
+        return payload
+    }
+
+    /// 723 の応答ペイロードからフラグを取り出す。
+    /// 応答の並びは +0 種別 u16、+4 フラグ u32（watch_live.py の cap723 で確認済み）。
+    /// フラグ 0 は停止中、0 以外は取り込み中。
+    static func captureControlFlag(from payload: Data) -> UInt32? {
+        let bytes = [UInt8](payload)
+        guard bytes.count >= 8, bytes.u16LE(at: 0) == captureControlType else { return nil }
+        return bytes.u32LE(at: 4)
+    }
+
+    // MARK: - 種別 0x2D6（シンボル列の枠）のパース
+    //
+    // ⚠ ここは仮定を含む。本体側の確定仕様（DONGLE-IMAGE11-RESULT.md）が
+    // まだ出ていないため、ペイロード内の並びは既存種別の流儀と依頼内容から
+    // 次のように仮定した。確定仕様が出たら、このファイルだけを直せばよい。
+    //
+    //   +0  種別 u16le = 0x02D6
+    //   +2  サイズ u16le（ペイロード全体 - 4）
+    //   +4  通し番号 u16le
+    //   +6  シンボル通算位置 u32le（この枠の先頭シンボルの通算位置）
+    //   +10 捨てたシンボル数の累計 u32le（本体側で送り切れずに捨てた分）
+    //   +14 シンボルデータ（1バイトに2シンボル、下位ニブルが先）
+    //
+    // シンボルの詰め方は watch_live.py の unpack_symbols で確認済み。
+    // 1シンボルは4ビットで、下位2ビットが dibit、上位2ビットが信頼度。
+
+    /// 0x2D6 のペイロードを解釈した結果。
+    struct StreamFrame {
+        /// 枠の通し番号（16ビット。65535 の次は 0 に戻る）
+        let sequence: UInt16
+        /// この枠の先頭シンボルの通算位置
+        let symbolPosition: UInt32
+        /// 本体側で捨てたシンボル数の累計
+        let droppedTotal: UInt32
+        /// 展開したシンボル列
+        let symbols: [(dibit: UInt8, confidence: UInt8)]
+
+        var symbolCount: Int { symbols.count }
+
+        /// frames.jsonl 用の硬いビット列。シンボルごとに dibit の
+        /// 下位ビット、上位ビットの順で並べる。
+        var bits: [UInt8] {
+            symbols.flatMap { [$0.dibit & 1, ($0.dibit >> 1) & 1] }
+        }
+
+        /// frames.jsonl 用の信頼度。信頼度 0〜3 を 0〜255 へ線形に広げる（×85）。
+        var soft: [UInt8] {
+            symbols.map { $0.confidence &* 85 }
+        }
+    }
+
+    static func parseStreamFrame(payload: Data) -> StreamFrame? {
+        let bytes = [UInt8](payload)
+        guard bytes.count >= 14, bytes.u16LE(at: 0) == streamType else { return nil }
+        var symbols: [(dibit: UInt8, confidence: UInt8)] = []
+        symbols.reserveCapacity((bytes.count - 14) * 2)
+        for byte in bytes[14...] {
+            symbols.append(unpackSymbol(nibble: byte & 0x0F))
+            symbols.append(unpackSymbol(nibble: byte >> 4))
+        }
+        return StreamFrame(
+            sequence: bytes.u16LE(at: 4),
+            symbolPosition: bytes.u32LE(at: 6),
+            droppedTotal: bytes.u32LE(at: 10),
+            symbols: symbols)
+    }
+
+    private static func unpackSymbol(nibble: UInt8) -> (dibit: UInt8, confidence: UInt8) {
+        (dibit: nibble & 0x03, confidence: (nibble >> 2) & 0x03)
+    }
+}
+
+/// 切り出した1枠分。
+struct DeframedFrame {
+    let payload: Data
+    /// 枠に書かれていた CRC の値
+    let crcField: UInt16
+    /// CRC が受理できるかどうか。X25 が一致した場合に加え、CRC 欄が
+    /// 0xFFFF の場合も受理する（既存クライアント watch_live.py /
+    /// ble_step2_read720.py がどちらも採っている慣行に合わせた）。
+    let crcValid: Bool
+    /// CRC 欄が 0xFFFF だったかどうか
+    let crcFieldWasFFFF: Bool
+}
+
+/// 受信バイト列から枠を切り出す。
+/// 通知の区切りは信用せず、バッファに溜めて AB CD と長さで切り直す。
+final class DongleDeframer {
+    /// これより大きい長さ欄は同期ずれとみなして読み飛ばす
+    static let maxPayloadLength = 8192
+
+    private var buffer: [UInt8] = []
+    /// AB CD が見つかるまでに捨てたバイト数（同期ずれの目安）
+    private(set) var discardedByteCount = 0
+
+    func feed(_ data: Data) -> [DeframedFrame] {
+        buffer.append(contentsOf: data)
+        var frames: [DeframedFrame] = []
+        while true {
+            guard let start = indexOfHeader() else {
+                // 末尾の1バイトは、次のチャンクと合わせて AB CD に
+                // なる可能性があるので残す。
+                if buffer.count > 1 {
+                    discardedByteCount += buffer.count - 1
+                    buffer.removeFirst(buffer.count - 1)
+                }
+                break
+            }
+            if start > 0 {
+                discardedByteCount += start
+                buffer.removeFirst(start)
+            }
+            guard buffer.count >= 4 else { break }
+            let payloadLength = Int(buffer.u16LE(at: 2))
+            guard payloadLength <= Self.maxPayloadLength else {
+                // 偽の同期。先頭2バイトを捨てて探し直す。
+                discardedByteCount += 2
+                buffer.removeFirst(2)
+                continue
+            }
+            let total = 4 + payloadLength + 2 + 2
+            guard buffer.count >= total else { break }
+            guard buffer[total - 2] == 0xDC, buffer[total - 1] == 0xBA else {
+                discardedByteCount += 2
+                buffer.removeFirst(2)
+                continue
+            }
+            let payload = Data(Array(buffer[4..<(4 + payloadLength)]))
+            let crcField = buffer.u16LE(at: 4 + payloadLength)
+            let computed = DongleProtocol.crc16X25(payload)
+            frames.append(DeframedFrame(
+                payload: payload,
+                crcField: crcField,
+                crcValid: crcField == computed || crcField == 0xFFFF,
+                crcFieldWasFFFF: crcField == 0xFFFF))
+            buffer.removeFirst(total)
+        }
+        return frames
+    }
+
+    private func indexOfHeader() -> Int? {
+        guard buffer.count >= 2 else { return nil }
+        for i in 0...(buffer.count - 2) where buffer[i] == 0xAB && buffer[i + 1] == 0xCD {
+            return i
+        }
+        return nil
+    }
+}
+
+// MARK: - バイト列の読み書き補助
+
+extension Array where Element == UInt8 {
+    func u16LE(at offset: Int) -> UInt16 {
+        UInt16(self[offset]) | (UInt16(self[offset + 1]) << 8)
+    }
+
+    func u32LE(at offset: Int) -> UInt32 {
+        UInt32(self[offset])
+            | (UInt32(self[offset + 1]) << 8)
+            | (UInt32(self[offset + 2]) << 16)
+            | (UInt32(self[offset + 3]) << 24)
+    }
+}
+
+extension Data {
+    mutating func appendLE(_ value: UInt16) {
+        append(UInt8(value & 0xFF))
+        append(UInt8((value >> 8) & 0xFF))
+    }
+}

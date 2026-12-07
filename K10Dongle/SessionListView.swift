@@ -1,13 +1,17 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// 保存済みセッションの一覧（日時・方式名・サイズ）。
 /// 方式データの読み込みもここから行う。
+/// 各セッションは共有シートで書き出せる（生バイト列、枠ごとの記録、
+/// 欠け集計などをパソコンで解析するため）。
 struct SessionListView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var packStore: ParameterPackStore
     @State private var sessions: [SessionInfo] = []
     @State private var importingPack = false
+    @State private var exportTarget: SessionInfo?
 
     var body: some View {
         NavigationStack {
@@ -19,17 +23,27 @@ struct SessionListView: View {
                         description: Text("保存を開始すると、ここに日時とサイズが出ます。"))
                 } else {
                     List(sessions) { session in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(session.id)
-                                .font(.headline.monospaced())
-                            HStack(spacing: 8) {
-                                if !session.modeName.isEmpty {
-                                    Text(session.modeName)
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(session.id)
+                                    .font(.headline.monospaced())
+                                HStack(spacing: 8) {
+                                    if !session.modeName.isEmpty {
+                                        Text(session.modeName)
+                                    }
+                                    Text(session.sizeText)
                                 }
-                                Text(session.sizeText)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                             }
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                exportTarget = session
+                            } label: {
+                                Image(systemName: "square.and.arrow.up")
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("書き出し")
                         }
                         .padding(.vertical, 4)
                     }
@@ -73,6 +87,21 @@ struct SessionListView: View {
                 packStore.importPack(from: url)
             }
         }
+        .sheet(item: $exportTarget) { session in
+            ActivityViewController(
+                items: SessionStore.fileURLs(for: session.id).map { $0 as Any })
+        }
         .onAppear { sessions = SessionStore.list() }
     }
+}
+
+/// iOS の共有シート。セッション内のファイルをそのまま渡す。
+private struct ActivityViewController: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

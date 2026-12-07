@@ -5,6 +5,8 @@ struct K10DongleApp: App {
     @StateObject private var bleManager = BLEManager()
     @StateObject private var receiverState = ReceiverState()
     @StateObject private var packStore = ParameterPackStore()
+    @StateObject private var streamController = StreamController()
+    @StateObject private var streamReceiver = StreamReceiver()
 
     var body: some Scene {
         WindowGroup {
@@ -12,6 +14,8 @@ struct K10DongleApp: App {
                 .environmentObject(bleManager)
                 .environmentObject(receiverState)
                 .environmentObject(packStore)
+                .environmentObject(streamController)
+                .environmentObject(streamReceiver)
         }
     }
 }

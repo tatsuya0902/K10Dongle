@@ -15,6 +15,9 @@
 		AF40191C4ED6D403633C4EFF /* SessionRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30D0D8A24F66559EA898090 /* SessionRecorder.swift */; };
 		79645B72902DC2B038670A4A /* ParameterPack.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EBEC0F6CE93C6D91133D38A /* ParameterPack.swift */; };
 		926DB1980D33ED25C3BE81EA /* ReceiverState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B78FD02706B9F1A9599E292 /* ReceiverState.swift */; };
+		5A1D0C6B8E2F4A7B9C0D1E02 /* DongleProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C6B8E2F4A7B9C0D1E01 /* DongleProtocol.swift */; };
+		5A1D0C6B8E2F4A7B9C0D1E04 /* StreamReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C6B8E2F4A7B9C0D1E03 /* StreamReceiver.swift */; };
+		5A1D0C6B8E2F4A7B9C0D1E06 /* StreamController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C6B8E2F4A7B9C0D1E05 /* StreamController.swift */; };
 		98B5F5E9BC938F291E6C85B9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4B05BA051ABBE5D707E90E58 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -28,6 +31,9 @@
 		F30D0D8A24F66559EA898090 /* SessionRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecorder.swift; sourceTree = "<group>"; };
 		1EBEC0F6CE93C6D91133D38A /* ParameterPack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParameterPack.swift; sourceTree = "<group>"; };
 		5B78FD02706B9F1A9599E292 /* ReceiverState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiverState.swift; sourceTree = "<group>"; };
+		5A1D0C6B8E2F4A7B9C0D1E01 /* DongleProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DongleProtocol.swift; sourceTree = "<group>"; };
+		5A1D0C6B8E2F4A7B9C0D1E03 /* StreamReceiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamReceiver.swift; sourceTree = "<group>"; };
+		5A1D0C6B8E2F4A7B9C0D1E05 /* StreamController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamController.swift; sourceTree = "<group>"; };
 		4B05BA051ABBE5D707E90E58 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		0A7B65F3D61EA26CC8672638 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -62,6 +68,9 @@
 				F30D0D8A24F66559EA898090 /* SessionRecorder.swift */,
 				1EBEC0F6CE93C6D91133D38A /* ParameterPack.swift */,
 				5B78FD02706B9F1A9599E292 /* ReceiverState.swift */,
+				5A1D0C6B8E2F4A7B9C0D1E01 /* DongleProtocol.swift */,
+				5A1D0C6B8E2F4A7B9C0D1E03 /* StreamReceiver.swift */,
+				5A1D0C6B8E2F4A7B9C0D1E05 /* StreamController.swift */,
 				4B05BA051ABBE5D707E90E58 /* Assets.xcassets */,
 				0A7B65F3D61EA26CC8672638 /* Info.plist */,
 			);
@@ -154,6 +163,9 @@
 				AF40191C4ED6D403633C4EFF /* SessionRecorder.swift in Sources */,
 				79645B72902DC2B038670A4A /* ParameterPack.swift in Sources */,
 				926DB1980D33ED25C3BE81EA /* ReceiverState.swift in Sources */,
+				5A1D0C6B8E2F4A7B9C0D1E02 /* DongleProtocol.swift in Sources */,
+				5A1D0C6B8E2F4A7B9C0D1E04 /* StreamReceiver.swift in Sources */,
+				5A1D0C6B8E2F4A7B9C0D1E06 /* StreamController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

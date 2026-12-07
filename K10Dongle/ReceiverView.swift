@@ -12,6 +12,8 @@ struct ReceiverView: View {
     @EnvironmentObject private var bleManager: BLEManager
     @EnvironmentObject private var receiverState: ReceiverState
     @EnvironmentObject private var packStore: ParameterPackStore
+    @EnvironmentObject private var streamController: StreamController
+    @EnvironmentObject private var streamReceiver: StreamReceiver
     @ObservedObject var recorder: SessionRecorder
     var onShowSessions: () -> Void
 
@@ -93,9 +95,17 @@ struct ReceiverView: View {
                 }
             }
 
-            // 保存と直接入力の状態行（バイト数などの数値は情報表示欄へ出す）
-            if recorder.isRecording || receiverState.isEnteringFrequency {
+            // 受信・保存と直接入力の状態行（バイト数などの数値は情報表示欄へ出す）
+            if streamController.isStreaming || recorder.isRecording || receiverState.isEnteringFrequency {
                 HStack(spacing: 8) {
+                    if streamController.isStreaming {
+                        Circle()
+                            .fill(Color.green)
+                            .frame(width: 8, height: 8)
+                        Text("受信中")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.green)
+                    }
                     if recorder.isRecording {
                         Circle()
                             .fill(Color.red)
@@ -175,6 +185,19 @@ struct ReceiverView: View {
                     bleManager.disconnect()
                 }
             }
+            // 本体からのシンボル列の流しの開始・停止。
+            // 接続キー（機器を探す操作）とは役割が違うので、文言を分ける。
+            functionKey(
+                title: streamController.wantsStreaming || streamController.isStreaming
+                    ? "受信停止" : "受信開始",
+                isEnabled: bleManager.connectionState == .subscribed
+            ) {
+                if streamController.wantsStreaming || streamController.isStreaming {
+                    streamController.stopStreaming()
+                } else {
+                    streamController.startStreaming()
+                }
+            }
             functionKey(title: recorder.isRecording ? "保存停止" : "保存開始") {
                 if recorder.isRecording {
                     recorder.stop()
@@ -196,7 +219,11 @@ struct ReceiverView: View {
         }
     }
 
-    private func functionKey(title: String, action: @escaping () -> Void) -> some View {
+    private func functionKey(
+        title: String,
+        isEnabled: Bool = true,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.subheadline.weight(.semibold))
@@ -207,11 +234,15 @@ struct ReceiverView: View {
                 .frame(height: 40)
         }
         .buttonStyle(PanelKeyStyle(background: keyColor))
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : 0.45)
     }
 
     // MARK: - 情報表示欄（表示部の続き。残りの高さはここが受け持つ）
 
-    /// 受信に関する情報を出す欄。方式の詳細、接続の詳細、受信・保存のバイト数を出す。
+    /// 受信に関する情報を出す欄。方式の詳細、接続の詳細、受信・保存のバイト数と、
+    /// シンボル列を受けている間はその受け具合（受信枠、欠け、取りこぼし、
+    /// CRC不一致）を出す。
     /// 将来は復号で得た情報（ID やコールサインなど）もここの行として増える前提で、
     /// 行を上から積む形にしてある。画面の高さの余りはこの欄が伸びて受け、
     /// 小さい画面では縮むので、空白やはみ出しは出ない。
@@ -226,6 +257,14 @@ struct ReceiverView: View {
             infoRow(label: "接続", value: connectionDetailText)
             infoRow(label: "受信", value: "\(bleManager.receivedByteCount) byte")
             infoRow(label: "保存", value: "\(recorder.recordedByteCount) byte")
+            if streamReceiver.framesReceived > 0 || streamController.isStreaming
+                || streamController.wantsStreaming {
+                infoRow(label: "受信枠", value: "\(streamReceiver.framesReceived) 枠")
+                infoRow(label: "シンボル", value: "\(streamReceiver.totalSymbols)")
+                infoRow(label: "枠の欠け", value: "\(streamReceiver.bleLostFrames) 枠")
+                infoRow(label: "取りこぼし", value: "\(streamReceiver.deviceDroppedSymbols)")
+                infoRow(label: "CRC不一致", value: "\(streamReceiver.crcFailures) 件")
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

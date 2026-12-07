@@ -3,12 +3,15 @@ import Foundation
 /// 受信した生データをセッション単位で Documents へ保存する。
 ///
 /// 保存形式（詳しい仕様は README）:
-/// - meta.json    : セッションの開始時刻、方式名、周波数、形式バージョン
-/// - stream.bin   : 輸送層の生バイト列そのまま（notify で届いた順に連結）
-/// - chunks.jsonl : notify チャンクごとの時刻・長さ・RSSI
-/// - frames.jsonl : フレーム単位の記録（後段用に予約。appendFrame で書く）
+/// - meta.json         : セッションの開始時刻、方式名、周波数、形式バージョン
+/// - stream.bin        : 輸送層の生バイト列そのまま（notify で届いた順に連結）
+/// - chunks.jsonl      : notify チャンクごとの時刻・長さ・RSSI
+/// - frames.jsonl      : フレーム単位の記録（シンボル列を展開したもの）
+/// - stream_frames.jsonl: シンボル列の枠ごとの記録（通し番号・通算位置・CRC）
+/// - summary.json      : 停止時に書く欠け集計（streamSummaryProvider が返す）
 ///
-/// バイト列の意味づけはここでは行わない。届いたものを落とさず残すのが役目。
+/// 生バイト列は意味づけせずそのまま残す。枠の切り分けと集計は
+/// StreamReceiver が担い、ここはその結果の書き出しだけを行う。
 final class SessionRecorder: ObservableObject {
     static let formatVersion = 1
 
@@ -16,10 +19,15 @@ final class SessionRecorder: ObservableObject {
     @Published private(set) var currentSessionName: String?
     @Published private(set) var recordedByteCount: Int = 0
 
+    /// 停止時に欠け集計を受け取る先。ContentView が StreamReceiver へつなぐ。
+    /// nil を返した場合は summary.json を書かない。
+    var streamSummaryProvider: (() -> [String: Any]?)?
+
     private var sessionDirectory: URL?
     private var streamHandle: FileHandle?
     private var chunksHandle: FileHandle?
     private var framesHandle: FileHandle?
+    private var streamFramesHandle: FileHandle?
     private var startedAt: Date?
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
@@ -52,12 +60,13 @@ final class SessionRecorder: ObservableObject {
         let metaData = try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
         try metaData.write(to: dir.appendingPathComponent("meta.json"))
 
-        for file in ["stream.bin", "chunks.jsonl", "frames.jsonl"] {
+        for file in ["stream.bin", "chunks.jsonl", "frames.jsonl", "stream_frames.jsonl"] {
             FileManager.default.createFile(atPath: dir.appendingPathComponent(file).path, contents: nil)
         }
         streamHandle = try FileHandle(forWritingTo: dir.appendingPathComponent("stream.bin"))
         chunksHandle = try FileHandle(forWritingTo: dir.appendingPathComponent("chunks.jsonl"))
         framesHandle = try FileHandle(forWritingTo: dir.appendingPathComponent("frames.jsonl"))
+        streamFramesHandle = try FileHandle(forWritingTo: dir.appendingPathComponent("stream_frames.jsonl"))
 
         sessionDirectory = dir
         startedAt = Date()
@@ -68,12 +77,20 @@ final class SessionRecorder: ObservableObject {
 
     func stop() {
         guard isRecording else { return }
-        for handle in [streamHandle, chunksHandle, framesHandle] {
+        // 欠け集計は、フォルダを閉じる前に summary.json として残す。
+        if let provider = streamSummaryProvider, let summary = provider(),
+           let dir = sessionDirectory,
+           let data = try? JSONSerialization.data(
+               withJSONObject: summary, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: dir.appendingPathComponent("summary.json"))
+        }
+        for handle in [streamHandle, chunksHandle, framesHandle, streamFramesHandle] {
             try? handle?.close()
         }
         streamHandle = nil
         chunksHandle = nil
         framesHandle = nil
+        streamFramesHandle = nil
         sessionDirectory = nil
         startedAt = nil
         currentSessionName = nil
@@ -95,9 +112,9 @@ final class SessionRecorder: ObservableObject {
         writeJSONLine(line, to: chunksHandle)
     }
 
-    /// フレーム単位の記録（後段の復号・再解析用に予約した API）。
+    /// フレーム単位の記録（後段の復号・再解析用）。
     /// - bits: 硬いビット列（0/1 の並び）
-    /// - soft: シンボルごとの信頼度（0〜255、大きいほど確からしい想定。換算は後段で決める）
+    /// - soft: シンボルごとの信頼度（0〜255、大きいほど確からしい）
     func appendFrame(bits: [UInt8], soft: [UInt8], rssi: Int?) {
         guard isRecording, let framesHandle, let startedAt else { return }
         let line: [String: Any] = [
@@ -107,6 +124,26 @@ final class SessionRecorder: ObservableObject {
             "rssi": (rssi.map { $0 as Any } ?? NSNull()),
         ]
         writeJSONLine(line, to: framesHandle)
+    }
+
+    /// シンボル列の枠（種別 0x2D6）ごとの記録。StreamReceiver が呼ぶ。
+    /// CRC 不一致で捨てた枠は、crc = "ng" で、通し番号などを nil にして残す。
+    /// - crc: "ok"（X25 一致）／"ffff"（CRC 欄が 0xFFFF で受理）／"ng"（不一致）
+    func appendStreamFrame(seq: UInt16?, position: UInt32?, droppedTotal: UInt32?,
+                           symbolCount: Int?, crc: String, payloadLength: Int,
+                           rssi: Int?) {
+        guard isRecording, let streamFramesHandle, let startedAt else { return }
+        var line: [String: Any] = [
+            "tMs": Int(Date().timeIntervalSince(startedAt) * 1000),
+            "crc": crc,
+            "payloadLen": payloadLength,
+            "rssi": (rssi.map { $0 as Any } ?? NSNull()),
+        ]
+        if let seq { line["seq"] = Int(seq) }
+        if let position { line["pos"] = Int(position) }
+        if let droppedTotal { line["dropped"] = Int(droppedTotal) }
+        if let symbolCount { line["symbols"] = symbolCount }
+        writeJSONLine(line, to: streamFramesHandle)
     }
 
     private func writeJSONLine(_ object: [String: Any], to handle: FileHandle) {
@@ -155,5 +192,15 @@ enum SessionStore {
                     modeName: modeName,
                     totalBytes: total)
             }
+    }
+
+    /// 書き出し用に、セッション内のファイルの一覧（名前順）を返す。
+    static func fileURLs(for sessionId: String) -> [URL] {
+        let dir = SessionRecorder.sessionsRoot.appendingPathComponent(sessionId, isDirectory: true)
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.isDirectoryKey]) else { return [] }
+        return files
+            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 }
