@@ -13,12 +13,13 @@ import UniformTypeIdentifiers
 /// SCAN の位置は、スキャンの実装方式が決まるまで空きにする
 /// （押しても動かないキーは置かない）。
 ///
-/// 表示部の描き方は、エミュレータの実画面（基本表示、モード
-/// 選択、ステップ選択、セットモード、メモリー書込）と照合して
-/// 寄せてある。タイトル行＋実線、右寄せの値と点線の区切り、
-/// 選択行の反転、下段のキーガイド（SET 決定／MONI 戻る／
-/// DIAL 選択）が実機の作法。フォントは、数字は角の丸い書体
-/// （SF Rounded）、見出しは幅の狭い書体で寄せる。
+/// 表示部は、実機の 320×240 の座標系で組み、表示部の幅に
+/// 比例させる。要素の位置と大きさは、エミュレータのフレーム
+/// バッファ画像（基本表示、モード選択、ステップ選択、セット
+/// モード、メモリー書込）をピクセル単位で測った実測に基づく。
+/// フォントの字形そのものは iOS の標準フォントでは再現
+/// できないため、大きさは実測の字形の高さに合わせてある
+/// （数字は角の丸い書体、文字は幅の狭い書体）。
 ///
 /// 操作の状態と遷移は ReceiverState が持ち、この画面は状態を
 /// 描いてキーの入力を渡すだけにする。設定類は前面に出さず、
@@ -208,128 +209,88 @@ struct ReceiverView: View {
         }
     }
 
-    // MARK: - 表示部（LCD）の共通部品
+    // MARK: - 表示部（LCD）
 
-    /// 実機の見出し（VFO、MODE、SETTING など）の書体。
-    /// 幅の狭い太字で寄せる。
-    private var lcdTitleFont: Font {
-        .system(size: 19, weight: .bold).width(.condensed)
+    // 表示部は実機の 320×240 の座標系で組み、表示部の幅に
+    // 比例させる。要素の位置と大きさは、エミュレータの
+    // フレームバッファ画像からの実測に基づく（測定表は
+    // ~/workspace/k10-dongle-verify/LCD-MEASUREMENTS.md）。
+    // フォントの字形そのものは iOS の標準フォントでは再現
+    // できないため、大きさは字形の高さに合わせてある。
+
+    /// 字形の高さ 16 に対するフォントサイズ（SF の字形の
+    /// 高さはサイズの約 0.7 倍のため、実測の字形の高さから
+    /// 割り戻した値を使う）。
+    private let fTitle: CGFloat = 23    // 見出し（字形 16）
+    private let fText: CGFloat = 22     // ラベル・値・一覧（字形 15〜16）
+    private let fDigitBig: CGFloat = 64 // 周波数の大数字（字形 45）
+    private let fDigitSmall: CGFloat = 33 // 周波数の小数字（字形 23）
+    private let fMHz: CGFloat = 23      // MHz（字形 16）
+    private let fBusy: CGFloat = 14     // BUSY の文字（字形 ≒10）
+    private let fFrame: CGFloat = 15    // 復号情報の枠の中の状態表示
+    private let fGuide: CGFloat = 17    // ガイドのラベル（字形 17）
+    private let fPage: CGFloat = 15     // ページ印（字形 11）
+    private let fHint: CGFloat = 14     // 補助の案内文
+
+    private func lcdTitleFont(u: CGFloat) -> Font {
+        .system(size: fTitle * u, weight: .bold).width(.condensed)
     }
 
-    /// 実機の数字の書体。角の丸い書体で、桁の幅をそろえる。
-    private func lcdDigitFont(_ size: CGFloat,
-                              weight: Font.Weight = .semibold) -> Font {
-        .system(size: size, weight: weight, design: .rounded)
+    private func lcdTextFont(u: CGFloat,
+                             weight: Font.Weight = .semibold) -> Font {
+        .system(size: fText * u, weight: weight).width(.condensed)
             .monospacedDigit()
     }
 
-    /// 実機の値（モード名、ステップ値など）の書体。
-    private func lcdValueFont(_ size: CGFloat,
-                              weight: Font.Weight = .semibold) -> Font {
-        .system(size: size, weight: weight).monospacedDigit()
+    private func lcdDigitFont(u: CGFloat, size: CGFloat) -> Font {
+        .system(size: size * u, weight: .semibold, design: .rounded)
+            .width(.condensed).monospacedDigit()
     }
 
-    /// 実機の小さい文字（状態表示など）の書体。
-    private func lcdTextFont(_ size: CGFloat,
-                             weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight)
+    private func lcdSmallFont(u: CGFloat, size: CGFloat,
+                              weight: Font.Weight = .regular) -> Font {
+        .system(size: size * u, weight: weight)
     }
 
-    /// タイトル行＋実線。全画面で共通（実機の作法）。
-    /// 右上は実機の USB アイコンの位置に、接続状態を出す。
-    private func lcdHeader(_ title: String) -> some View {
-        VStack(spacing: 5) {
-            HStack(spacing: 8) {
-                Rectangle()
-                    .fill(Color.white)
-                    .frame(width: 3, height: 20)
-                Text(title)
-                    .font(lcdTitleFont)
-                    .foregroundStyle(.white)
-                if receiverState.funcActive {
-                    Text("FUNC")
-                        .font(lcdValueFont(10, weight: .bold))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Color.white)
-                }
-                if receiverState.keyLocked {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white)
-                }
-                Spacer()
-                connectionIndicator
-            }
-            Rectangle()
-                .fill(Color(white: 0.85))
-                .frame(height: 1)
-        }
+    /// 実測座標（x, y, 幅, 高さ。単位は 320×240 のピクセル）に
+    /// 要素を置く。
+    private func placed<V: View>(u: CGFloat, x: CGFloat, y: CGFloat,
+                                 w: CGFloat, h: CGFloat,
+                                 alignment: Alignment = .center,
+                                 @ViewBuilder content: () -> V)
+        -> some View {
+        content()
+            .frame(width: w * u, height: h * u, alignment: alignment)
+            .offset(x: x * u, y: y * u)
     }
 
-    private var connectionIndicator: some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(connectionColor)
-                .frame(width: 8, height: 8)
-            Text(bleManager.connectionState == .subscribed ? "BLE" : "---")
-                .font(lcdValueFont(11))
-                .foregroundStyle(.white)
-        }
+    /// 点線（横・縦）。実測の2模様（A: 1px の点・間隔2、
+    /// B: 2px の点・間隔7）を使い分ける。
+    private func dots(u: CGFloat, x: CGFloat, y: CGFloat,
+                      w: CGFloat, h: CGFloat,
+                      dot: CGFloat, pitch: CGFloat,
+                      vertical: Bool = false) -> some View {
+        LCDDots(dotW: dot * u, pitch: pitch * u, vertical: vertical)
+            .fill(Color(white: 0.85))
+            .frame(width: w * u, height: h * u)
+            .offset(x: x * u, y: y * u)
     }
-
-    /// 実機の基本表示にある点線の区切り（横）。
-    private var dottedLine: some View {
-        DottedLine()
-            .stroke(Color(white: 0.7),
-                    style: StrokeStyle(lineWidth: 1, dash: [1.5, 3]))
-            .frame(height: 1)
-    }
-
-    /// 点線の区切り（縦）。MODE と STEP の間の仕切り。
-    private var verticalDottedLine: some View {
-        VerticalDottedLine()
-            .stroke(Color(white: 0.7),
-                    style: StrokeStyle(lineWidth: 1, dash: [1.5, 2.5]))
-            .frame(width: 1, height: 15)
-    }
-
-    /// MODE / STEP の行（基本表示と入力中表示で共通）。
-    /// STEP の値は実機どおり右端にそろえる。
-    private var modeStepRow: some View {
-        HStack(spacing: 10) {
-            Text("MODE")
-                .lcdLabel()
-            Text(receiverState.modeDisplayName)
-                .font(lcdValueFont(16))
-                .foregroundStyle(.white)
-            verticalDottedLine
-            Text("STEP")
-                .lcdLabel()
-            Spacer()
-            Text(ReceiverState.stepText(receiverState.effectiveStepHz))
-                .font(lcdValueFont(16))
-                .foregroundStyle(.white)
-        }
-    }
-
-    // MARK: - 表示部（LCD）
 
     private var lcdSection: some View {
-        Group {
-            if receiverState.screen == .receive
-                && !receiverState.isEnteringFrequency {
-                receiveDisplay
-            } else if receiverState.isEnteringFrequency {
-                entryDisplay
-            } else {
-                listDisplay
+        GeometryReader { geo in
+            let u = geo.size.width / 320
+            ZStack(alignment: .topLeading) {
+                if receiverState.screen == .receive
+                    && !receiverState.isEnteringFrequency {
+                    receiveCanvas(u: u, entering: false)
+                } else if receiverState.isEnteringFrequency {
+                    receiveCanvas(u: u, entering: true)
+                } else {
+                    listCanvas(u: u)
+                }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity)
         .aspectRatio(4.0 / 3.0, contentMode: .fit)
         .background(
             RoundedRectangle(cornerRadius: 10).fill(lcdBackground))
@@ -339,137 +300,47 @@ struct ReceiverView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
-    // 基本表示
-    private var receiveDisplay: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            lcdHeader(receiverState.operatingMode == .memory ? "MEM" : "VFO")
-            modeStepRow
-            dottedLine
-            // ネーム表示（メモリーネーム）。右端にチャンネル番号と
-            // オフセットステップの表示を出す
-            HStack(spacing: 8) {
-                Text(receiverState.currentMemoryName ?? " ")
-                    .font(lcdTextFont(12))
-                    .foregroundStyle(Color(white: 0.8))
+    /// ヘッダー（全画面で共通）。左端の縦棒＋タイトル、右上に
+    /// 接続状態（実機の USB アイコンの位置）、下に実線。
+    @ViewBuilder
+    private func lcdHeader(u: CGFloat, title: String) -> some View {
+        placed(u: u, x: 9, y: 9, w: 2, h: 30.5) {
+            Rectangle().fill(Color.white)
+        }
+        placed(u: u, x: 16, y: 9, w: 250, h: 31, alignment: .leading) {
+            HStack(spacing: 8 * u) {
+                Text(title)
+                    .font(lcdTitleFont(u: u))
+                    .foregroundStyle(.white)
                     .lineLimit(1)
-                Spacer()
-                if receiverState.offsetStepOn {
-                    Text("OFFSET STEP")
-                        .font(lcdValueFont(10))
+                if receiverState.funcActive {
+                    Text("FUNC")
+                        .font(lcdSmallFont(u: u, size: 13, weight: .bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 4 * u)
+                        .padding(.vertical, 1 * u)
+                        .background(Color.white)
+                }
+                if receiverState.keyLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 14 * u))
                         .foregroundStyle(.white)
                 }
-                if receiverState.operatingMode == .memory,
-                   let number = receiverState.currentChannelNumber {
-                    Text(String(format: "%03d", number))
-                        .font(lcdValueFont(13))
-                        .foregroundStyle(.white)
-                }
-            }
-            dottedLine
-            Spacer(minLength: 2)
-            // 周波数表示（実機どおり左から出す）
-            frequencyRow(hz: receiverState.frequencyHz)
-            // BUSY と S メーター（実機のように横に伸びる帯）
-            HStack(spacing: 8) {
-                busyIndicator
-                meterBand
-            }
-            dottedLine
-            Spacer(minLength: 2)
-            // 左下: 状態・信号情報。実機の復号情報の枠に倣い、
-            // 点線の枠で囲んで出す
-            HStack(alignment: .top, spacing: 8) {
-                Text(statusLine)
-                    .font(lcdTextFont(11))
-                    .foregroundStyle(Color(white: 0.9))
-                    .lineLimit(1)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 2)
-                            .stroke(Color(white: 0.65),
-                                    style: StrokeStyle(
-                                        lineWidth: 1, dash: [2, 2.5])))
-                Spacer()
-                if streamReceiver.framesReceived > 0 {
-                    Text("枠 \(streamReceiver.framesReceived) 欠け \(streamReceiver.bleLostFrames) CRC \(streamReceiver.crcFailures)")
-                        .font(lcdValueFont(10, weight: .regular))
-                        .foregroundStyle(Color(white: 0.55))
-                        .lineLimit(1)
-                }
             }
         }
-    }
-
-    /// S メーター。BUSY の右に、幅いっぱいへ伸びる細い
-    /// セグメントの帯で出す（実機の基本表示の形）。
-    private var meterBand: some View {
-        VStack(spacing: 2) {
-            HStack(spacing: 1.5) {
-                ForEach(0..<28, id: \.self) { index in
-                    Rectangle()
-                        .fill(segmentColor(index, count: 28))
-                        .frame(height: 4)
-                }
-            }
-            Rectangle()
-                .fill(Color(white: 0.4))
-                .frame(height: 1)
-        }
-    }
-
-    private func frequencyRow(hz: Double) -> some View {
-        let parts = ReceiverState.frequencyParts(hz)
-        return HStack(alignment: .firstTextBaseline, spacing: 3) {
-            Text(parts.integer)
-                .font(lcdDigitFont(50))
-                .foregroundStyle(.white)
-            Text(".")
-                .font(lcdDigitFont(50))
-                .foregroundStyle(.white)
-            Text(parts.fractionHigh)
-                .font(lcdDigitFont(50))
-                .foregroundStyle(.white)
-            Text(parts.fractionLow)
-                .font(lcdDigitFont(26))
-                .foregroundStyle(.white)
-            Text("MHz")
-                .font(lcdDigitFont(15))
-                .foregroundStyle(.white)
-            Spacer()
-        }
-        .lineLimit(1)
-        .minimumScaleFactor(0.6)
-    }
-
-    private var busyIndicator: some View {
-        Group {
-            if streamReceiver.syncLocked {
-                Text("BUSY")
-                    .font(lcdValueFont(11, weight: .bold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(Color.white)
-            } else {
-                Text("BUSY")
-                    .font(lcdValueFont(11, weight: .bold))
-                    .foregroundStyle(streamReceiver.signalPresent
-                        ? .white : Color(white: 0.45))
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .overlay(Rectangle().stroke(
-                        streamReceiver.signalPresent
-                            ? Color.white : Color(white: 0.45),
-                        lineWidth: 1))
+        placed(u: u, x: 230, y: 9, w: 79.5, h: 31, alignment: .trailing) {
+            HStack(spacing: 4 * u) {
+                Circle()
+                    .fill(connectionColor)
+                    .frame(width: 8 * u, height: 8 * u)
+                Text(bleManager.connectionState == .subscribed ? "BLE" : "---")
+                    .font(lcdSmallFont(u: u, size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
             }
         }
-    }
-
-    private func segmentColor(_ index: Int, count: Int = 12) -> Color {
-        let threshold = Double(index + 1) / Double(count)
-        return streamReceiver.signalLevel >= threshold
-            ? .white : Color(white: 0.25)
+        placed(u: u, x: 9, y: 38, w: 303.5, h: 2) {
+            Rectangle().fill(Color(white: 0.9))
+        }
     }
 
     private var connectionColor: Color {
@@ -480,64 +351,59 @@ struct ReceiverView: View {
         }
     }
 
-    /// 左下の状態・信号情報の行。通知、録音、トリガー、受信の
-    /// 順に優先して出す。
-    private var statusLine: String {
-        if let notice = receiverState.notice {
-            return notice
+    // MARK: 基本表示・入力中表示
+
+    /// MODE / STEP の行（実測: 字形 y 45〜60.5、仕切りの
+    /// 縦点線 x 182、STEP の値は右端 309.5）。
+    @ViewBuilder
+    private func modeStepRow(u: CGFloat) -> some View {
+        placed(u: u, x: 11, y: 42, w: 48, h: 21, alignment: .leading) {
+            Text("MODE")
+                .font(lcdTextFont(u: u, weight: .medium))
+                .foregroundStyle(.white)
+                .lineLimit(1)
         }
-        var parts: [String] = []
-        if recorder.isRecording {
-            parts.append(recorder.currentRecordKind == "signal" ? "●自動録音中" : "●録音中")
-        } else if streamReceiver.triggerArmed {
-            parts.append("トリガー待機")
+        placed(u: u, x: 95, y: 42, w: 84, h: 21, alignment: .leading) {
+            Text(receiverState.modeDisplayName)
+                .font(lcdTextFont(u: u))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
-        if streamController.isStreaming {
-            parts.append("受信中")
+        dots(u: u, x: 182, y: 42, w: 1, h: 21, dot: 1, pitch: 2,
+             vertical: true)
+        placed(u: u, x: 188, y: 42, w: 48, h: 21, alignment: .leading) {
+            Text("STEP")
+                .font(lcdTextFont(u: u, weight: .medium))
+                .foregroundStyle(.white)
+                .lineLimit(1)
         }
-        if receiverState.monitorHeld {
-            parts.append("MONI")
+        placed(u: u, x: 236, y: 42, w: 73.5, h: 21, alignment: .trailing) {
+            Text(ReceiverState.stepText(receiverState.effectiveStepHz))
+                .font(lcdTextFont(u: u))
+                .foregroundStyle(.white)
+                .lineLimit(1)
         }
-        if receiverState.operatingMode == .memory {
-            parts.append("SQL \(receiverState.sqlLevel)")
-        }
-        return parts.isEmpty ? " " : parts.joined(separator: " ")
     }
 
-    // 直接入力中の表示。実機では基本表示のまま、周波数の位置に
-    // 打った桁だけが左から出るので、同じ骨格で描く。
-    private var entryDisplay: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            lcdHeader(receiverState.entryTargetIsForm
-                      ? "WRITE"
-                      : (receiverState.operatingMode == .memory ? "MEM" : "VFO"))
-            modeStepRow
-            dottedLine
-            Text(" ")
-                .font(lcdTextFont(12))
-            dottedLine
-            Spacer(minLength: 2)
-            HStack(spacing: 3) {
-                Text(entryTypedText)
-                    .font(lcdDigitFont(50))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Spacer()
-            }
-            HStack(spacing: 8) {
-                busyIndicator
-                meterBand
-            }
-            dottedLine
-            Spacer(minLength: 2)
-            Text(receiverState.entryInvalid
-                ? "受信できない周波数です"
-                : "SET: 確定 / MONI: 取り消し")
-                .font(lcdTextFont(11))
-                .foregroundStyle(receiverState.entryInvalid
-                    ? Color(red: 1.0, green: 0.45, blue: 0.45)
-                    : Color(white: 0.8))
+    /// 周波数の表示（実測: 大数字の字形 y 106〜150.5・x 開始 21、
+    /// 小数字は下端そろえ、MHz は x 275〜）。
+    private func frequencyContent(u: CGFloat, hz: Double) -> some View {
+        let parts = ReceiverState.frequencyParts(hz)
+        return HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text("\(parts.integer).\(parts.fractionHigh)")
+                .font(lcdDigitFont(u: u, size: fDigitBig))
+                .foregroundStyle(.white)
+            Text(parts.fractionLow)
+                .font(lcdDigitFont(u: u, size: fDigitSmall))
+                .foregroundStyle(.white)
+                .padding(.leading, 4 * u)
+            Text("MHz")
+                .font(lcdTextFont(u: u, weight: .medium))
+                .foregroundStyle(.white)
+                .padding(.leading, 6 * u)
         }
+        .lineLimit(1)
     }
 
     /// 入力中の桁。打った分だけを左から出す（実機の表示どおり）。
@@ -549,68 +415,424 @@ struct ReceiverView: View {
         return text
     }
 
-    // MARK: - 選択画面・セットモードの表示
-
-    private var listDisplay: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            lcdHeader(screenTitle)
-            if receiverState.screen == .sqlAdjust {
-                sqlDisplay
-            } else if receiverState.screen == .mhzAdjust {
-                mhzDisplay
-            } else if receiverState.screen == .memoryFormNumber {
-                numberDisplay
-            } else if receiverState.screen == .stepSelect
-                        || receiverState.screen == .setCategory {
-                gridDisplay
-            } else if receiverState.screen == .memoryForm {
-                formDisplay
-            } else {
-                singleColumnDisplay
-            }
-            Spacer(minLength: 0)
-            if let notice = receiverState.notice {
-                Text(notice)
-                    .font(lcdTextFont(11))
-                    .foregroundStyle(Color(white: 0.8))
-                    // 方式データ未読込の通知など、案内が長い
-                    // ときは2行まで出す（途中で切らない）。
-                    .lineLimit(2)
-            }
-            guideBar
+    /// 状態表示の部品。録音まわりを1行目、それ以外を2行目に
+    /// 分ける（復号情報の枠の中に2行で出すため）。
+    private var statusParts: (main: String?, sub: String?) {
+        var main: String? = nil
+        var sub: [String] = []
+        if recorder.isRecording {
+            main = recorder.currentRecordKind == "signal" ? "●自動録音中" : "●録音中"
+        } else if streamReceiver.triggerArmed {
+            main = "トリガー待機"
         }
+        if streamController.isStreaming {
+            sub.append("受信中")
+        }
+        if receiverState.monitorHeld {
+            sub.append("MONI")
+        }
+        if receiverState.operatingMode == .memory {
+            sub.append("SQL \(receiverState.sqlLevel)")
+        }
+        return (main, sub.isEmpty ? nil : sub.joined(separator: " "))
     }
 
-    /// 下段のキーガイド（実機の作法）。白い箱にキー名、
-    /// その右に働きを出す。
-    private var guideBar: some View {
-        HStack(spacing: 14) {
-            guideItem(boxTop: "SET", boxBottom: "⏎", label: "決定")
-            guideItem(boxTop: "MONI", boxBottom: "SQL", label: guideBackLabel)
-            guideItem(boxTop: "DIAL", boxBottom: nil, label: "選択")
-            Spacer()
-        }
-    }
-
-    private func guideItem(boxTop: String, boxBottom: String?,
-                           label: String) -> some View {
-        HStack(spacing: 5) {
-            VStack(spacing: 0) {
-                Text(boxTop)
-                    .font(.system(size: 10, weight: .bold))
-                if let boxBottom {
-                    Text(boxBottom)
-                        .font(.system(size: 8, weight: .bold))
+    /// 基本表示と入力中表示の共通の骨格（実測の配置）。
+    /// 入力中は、周波数の位置に打った桁だけが出て、ネーム行の
+    /// 帯に確定・取り消しの案内を出す。
+    @ViewBuilder
+    private func receiveCanvas(u: CGFloat, entering: Bool) -> some View {
+        lcdHeader(u: u, title: entering && receiverState.entryTargetIsForm
+                  ? "WRITE"
+                  : (receiverState.operatingMode == .memory ? "MEM" : "VFO"))
+        modeStepRow(u: u)
+        // 点線A（MODE/STEP 行の下）
+        dots(u: u, x: 9, y: 65, w: 302.5, h: 1, dot: 1, pitch: 2)
+        // ネーム行の帯（y 66〜93）
+        if entering {
+            placed(u: u, x: 11, y: 66, w: 298.5, h: 28, alignment: .leading) {
+                Text(receiverState.entryInvalid
+                     ? "受信できない周波数です"
+                     : "SET: 確定 / MONI: 取り消し")
+                    .font(lcdSmallFont(u: u, size: fHint))
+                    .foregroundStyle(receiverState.entryInvalid
+                        ? Color(red: 1.0, green: 0.45, blue: 0.45)
+                        : Color(white: 0.8))
+                    .lineLimit(1)
+            }
+        } else {
+            placed(u: u, x: 11, y: 66, w: 298.5, h: 28, alignment: .leading) {
+                HStack(spacing: 8 * u) {
+                    Text(receiverState.currentMemoryName ?? " ")
+                        .font(lcdTextFont(u: u, weight: .medium))
+                        .foregroundStyle(Color(white: 0.85))
+                        .lineLimit(1)
+                    Spacer()
+                    if receiverState.offsetStepOn {
+                        Text("OFFSET STEP")
+                            .font(lcdSmallFont(u: u, size: 13))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                    }
+                    if receiverState.operatingMode == .memory,
+                       let number = receiverState.currentChannelNumber {
+                        Text(String(format: "%03d", number))
+                            .font(lcdTextFont(u: u))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                    }
                 }
             }
-            .foregroundStyle(.black)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(
-                RoundedRectangle(cornerRadius: 4).fill(Color.white))
-            Text(label)
-                .font(lcdTextFont(12))
-                .foregroundStyle(.white)
+        }
+        // 点線B（ネーム行の下。点線A とは模様が違う）
+        dots(u: u, x: 16, y: 94, w: 288.5, h: 1, dot: 2, pitch: 7)
+        // 周波数（字形の帯 y 106〜151.5）
+        placed(u: u, x: 21, y: 103, w: 291, h: 51, alignment: .leading) {
+            if entering {
+                Text(entryTypedText)
+                    .font(lcdDigitFont(u: u, size: fDigitBig))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            } else {
+                frequencyContent(u: u, hz: receiverState.frequencyHz)
+            }
+        }
+        // BUSY の箱（x 23〜63.5、y 165〜177.5）
+        placed(u: u, x: 23, y: 165, w: 41, h: 13) {
+            busyBox(u: u)
+        }
+        // S メーター（基準線 y 177、セグメント 14個）
+        meterSegments(u: u)
+        // 点線A（メーターの下）
+        dots(u: u, x: 9, y: 185, w: 302.5, h: 1, dot: 1, pitch: 2)
+        // 復号情報の枠（縦点線 x 88 と 172、上辺は y 185 の点線）
+        dots(u: u, x: 88, y: 188, w: 1, h: 51, dot: 1, pitch: 2,
+             vertical: true)
+        dots(u: u, x: 172, y: 188, w: 1, h: 51, dot: 1, pitch: 2,
+             vertical: true)
+        statusInFrame(u: u)
+    }
+
+    private func busyBox(u: CGFloat) -> some View {
+        Group {
+            if streamReceiver.syncLocked {
+                Text("BUSY")
+                    .font(lcdSmallFont(u: u, size: fBusy, weight: .bold))
+                    .foregroundStyle(.black)
+                    .frame(width: 41 * u, height: 13 * u)
+                    .background(Color.white)
+            } else {
+                Text("BUSY")
+                    .font(lcdSmallFont(u: u, size: fBusy, weight: .bold))
+                    .foregroundStyle(streamReceiver.signalPresent
+                        ? .white : Color(white: 0.45))
+                    .frame(width: 41 * u, height: 13 * u)
+                    .overlay(Rectangle().stroke(
+                        streamReceiver.signalPresent
+                            ? Color.white : Color(white: 0.45),
+                        lineWidth: 1))
+            }
+        }
+    }
+
+    /// S メーター。無信号時は基準線（y 177）のセグメントだけが
+    /// 実測できている。点灯したセグメントは、BUSY の箱と
+    /// 同じ帯（y 165.5〜177）の塗りで出す（点灯時の形は未測定）。
+    @ViewBuilder
+    private func meterSegments(u: CGFloat) -> some View {
+        let lit = min(14, max(0,
+            Int((streamReceiver.signalLevel * 14).rounded())))
+        ForEach(0..<14, id: \.self) { index in
+            let x = 65 + 16 * CGFloat(index)
+            if index < lit {
+                placed(u: u, x: x, y: 165.5, w: 15, h: 11.5) {
+                    Rectangle().fill(Color.white)
+                }
+            } else {
+                placed(u: u, x: x, y: 177, w: 15, h: 1) {
+                    Rectangle().fill(Color(white: 0.85))
+                }
+            }
+        }
+    }
+
+    /// 復号情報の枠の中の状態表示と、枠の右の受信集計。
+    /// 通知があるときは枠の幅を超えて2行で出す（一時表示のため）。
+    @ViewBuilder
+    private func statusInFrame(u: CGFloat) -> some View {
+        if let notice = receiverState.notice {
+            placed(u: u, x: 96, y: 190, w: 213, h: 40, alignment: .topLeading) {
+                Text(notice)
+                    .font(lcdSmallFont(u: u, size: fFrame))
+                    .foregroundStyle(Color(white: 0.9))
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+            }
+        } else {
+            let parts = statusParts
+            placed(u: u, x: 96, y: 192, w: 72, h: 17, alignment: .leading) {
+                Text(parts.main ?? parts.sub ?? " ")
+                    .font(lcdSmallFont(u: u, size: fFrame))
+                    .foregroundStyle(Color(white: 0.9))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            placed(u: u, x: 96, y: 214, w: 72, h: 17, alignment: .leading) {
+                Text(parts.main != nil ? (parts.sub ?? " ") : " ")
+                    .font(lcdSmallFont(u: u, size: fFrame))
+                    .foregroundStyle(Color(white: 0.9))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            if streamReceiver.framesReceived > 0 {
+                placed(u: u, x: 180, y: 192, w: 129.5, h: 17,
+                       alignment: .leading) {
+                    Text("枠 \(streamReceiver.framesReceived) 欠け \(streamReceiver.bleLostFrames) CRC \(streamReceiver.crcFailures)")
+                        .font(lcdSmallFont(u: u, size: 13))
+                        .foregroundStyle(Color(white: 0.55))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+            }
+        }
+    }
+
+    // MARK: 一覧画面・セットモード・調整画面
+
+    private var isGridScreen: Bool {
+        switch receiverState.screen {
+        case .stepSelect, .setCategory, .modeDetail:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private var isFormScreen: Bool {
+        receiverState.screen == .memoryForm
+    }
+
+    /// 一覧の1セル（実測: 帯の高さ23、行の間隔32、選択行は
+    /// 反転、非選択行は下端に点線A）。値は右寄せ。
+    @ViewBuilder
+    private func listCell(u: CGFloat, x: CGFloat, y: CGFloat,
+                          row: ReceiverState.ListRow,
+                          selected: Bool) -> some View {
+        if selected {
+            placed(u: u, x: x, y: y, w: 143, h: 23) {
+                Rectangle().fill(Color.white)
+            }
+        } else {
+            dots(u: u, x: x, y: y + 22, w: 143, h: 1, dot: 1, pitch: 2)
+        }
+        placed(u: u, x: x, y: y, w: 143, h: 23, alignment: .trailing) {
+            HStack(spacing: 6 * u) {
+                Text(row.title)
+                    .font(lcdTextFont(u: u))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                if let detail = row.detail {
+                    Text(detail)
+                        .font(lcdTextFont(u: u, weight: .medium))
+                        .foregroundStyle(selected
+                            ? .black : Color(white: 0.7))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+            }
+            .foregroundStyle(selected ? .black : .white)
+            .padding(.trailing, 2 * u)
+        }
+    }
+
+    /// 格子（2列×4行）のセル配置。左の列から埋める。
+    @ViewBuilder
+    private func gridCells(u: CGFloat) -> some View {
+        let rows = receiverState.currentRows
+        let perPage = 8
+        let pages = max(1, (rows.count + perPage - 1) / perPage)
+        let page = min(receiverState.selectionIndex / perPage, pages - 1)
+        ForEach(0..<perPage, id: \.self) { slot in
+            let index = page * perPage + slot
+            if index < rows.count {
+                listCell(u: u,
+                         x: slot < 4 ? 11 : 166,
+                         y: 59 + 32 * CGFloat(slot % 4),
+                         row: rows[index],
+                         selected: index == receiverState.selectionIndex)
+            }
+        }
+        if rows.isEmpty {
+            emptyCell(u: u, x: 11)
+        }
+    }
+
+    /// 1列（右のみ）のセル配置。
+    @ViewBuilder
+    private func singleCells(u: CGFloat) -> some View {
+        let rows = receiverState.currentRows
+        let perPage = 4
+        let pages = max(1, (rows.count + perPage - 1) / perPage)
+        let page = min(receiverState.selectionIndex / perPage, pages - 1)
+        ForEach(0..<perPage, id: \.self) { slot in
+            let index = page * perPage + slot
+            if index < rows.count {
+                listCell(u: u, x: 166, y: 59 + 32 * CGFloat(slot),
+                         row: rows[index],
+                         selected: index == receiverState.selectionIndex)
+            }
+        }
+        if rows.isEmpty {
+            emptyCell(u: u, x: 166)
+        }
+    }
+
+    /// 選べる項目が無いときの表示（モード詳細で方式データが
+    /// 無いときなど）。理由は通知で伝える。
+    private func emptyCell(u: CGFloat, x: CGFloat) -> some View {
+        placed(u: u, x: x, y: 59, w: 143, h: 23, alignment: .trailing) {
+            Text("（なし）")
+                .font(lcdTextFont(u: u, weight: .medium))
+                .foregroundStyle(Color(white: 0.6))
+                .lineLimit(1)
+                .padding(.trailing, 2 * u)
+        }
+    }
+
+    /// メモリー書込フォームの1行（実測: ラベル x 15、値は
+    /// 右セル x 166〜309 で右寄せ、選択行は値のセルだけ反転、
+    /// 点線は値のセルの下だけ）。
+    @ViewBuilder
+    private func formRow(u: CGFloat, y: CGFloat,
+                         row: ReceiverState.ListRow,
+                         selected: Bool) -> some View {
+        if let detail = row.detail {
+            placed(u: u, x: 15, y: y, w: 145, h: 23, alignment: .leading) {
+                Text(row.title)
+                    .font(lcdTextFont(u: u, weight: .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            if selected {
+                placed(u: u, x: 166, y: y, w: 143, h: 23) {
+                    Rectangle().fill(Color.white)
+                }
+            } else {
+                dots(u: u, x: 166, y: y + 22, w: 143, h: 1,
+                     dot: 1, pitch: 2)
+            }
+            placed(u: u, x: 166, y: y, w: 143, h: 23, alignment: .trailing) {
+                Text(detail)
+                    .font(lcdTextFont(u: u))
+                    .foregroundStyle(selected ? .black : .white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .padding(.trailing, 2 * u)
+            }
+        } else {
+            // 「書込」「削除」の行は、値のセルの位置に題を出す
+            if selected {
+                placed(u: u, x: 166, y: y, w: 143, h: 23) {
+                    Rectangle().fill(Color.white)
+                }
+            } else {
+                dots(u: u, x: 166, y: y + 22, w: 143, h: 1,
+                     dot: 1, pitch: 2)
+            }
+            placed(u: u, x: 166, y: y, w: 143, h: 23, alignment: .trailing) {
+                Text(row.title)
+                    .font(lcdTextFont(u: u))
+                    .foregroundStyle(selected ? .black : .white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .padding(.trailing, 2 * u)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func formCells(u: CGFloat) -> some View {
+        let rows = receiverState.currentRows
+        let perPage = 4
+        let pages = max(1, (rows.count + perPage - 1) / perPage)
+        let page = min(receiverState.selectionIndex / perPage, pages - 1)
+        ForEach(0..<perPage, id: \.self) { slot in
+            let index = page * perPage + slot
+            if index < rows.count {
+                formRow(u: u, y: 59 + 32 * CGFloat(slot),
+                        row: rows[index],
+                        selected: index == receiverState.selectionIndex)
+            }
+        }
+    }
+
+    /// ページ印（実測: y 183〜193.5、左に「1/ 2」、右に三角）。
+    /// 通知が出ている間は、同じ帯を使う通知を優先する。
+    @ViewBuilder
+    private func pageIndicator(u: CGFloat) -> some View {
+        let rows = receiverState.currentRows
+        let perPage = isGridScreen ? 8 : 4
+        let pages = max(1, (rows.count + perPage - 1) / perPage)
+        if pages > 1, receiverState.notice == nil {
+            let page = min(receiverState.selectionIndex / perPage, pages - 1)
+            placed(u: u, x: 21, y: 183, w: 70, h: 11, alignment: .leading) {
+                Text("\(page + 1)/  \(pages)")
+                    .font(lcdSmallFont(u: u, size: fPage, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            }
+            placed(u: u, x: 283, y: 183, w: 26, h: 11, alignment: .trailing) {
+                Text(page < pages - 1 ? "▼" : "▲")
+                    .font(lcdSmallFont(u: u, size: 13))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    /// 下段のキーガイド（実測: 箱 y 199〜232・幅36、
+    /// ラベルは箱の右）。
+    @ViewBuilder
+    private func guideBar(u: CGFloat) -> some View {
+        guideItem(u: u, x: 19, boxTop: "SET", boxBottom: "⏎",
+                  labelX: 66, label: "決定", labelW: 44)
+        guideItem(u: u, x: 115, boxTop: "MONI", boxBottom: "SQL",
+                  labelX: 157, label: guideBackLabel, labelW: 67)
+        guideItem(u: u, x: 225, boxTop: "DIAL", boxBottom: nil,
+                  labelX: 272, label: "選択", labelW: 37)
+    }
+
+    private func guideItem(u: CGFloat, x: CGFloat, boxTop: String,
+                           boxBottom: String?, labelX: CGFloat,
+                           label: String, labelW: CGFloat) -> some View {
+        Group {
+            placed(u: u, x: x, y: 199, w: 36, h: 33) {
+                RoundedRectangle(cornerRadius: 4 * u).fill(Color.white)
+            }
+            placed(u: u, x: x, y: 199, w: 36, h: 33) {
+                VStack(spacing: 0) {
+                    Text(boxTop)
+                        .font(lcdSmallFont(u: u, size: boxTop.count > 3 ? 13 : 15,
+                                           weight: .bold))
+                        .foregroundStyle(.black)
+                        .lineLimit(1)
+                    if let boxBottom {
+                        Text(boxBottom)
+                            .font(lcdSmallFont(u: u, size: 10, weight: .bold))
+                            .foregroundStyle(.black)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            placed(u: u, x: labelX, y: 199, w: labelW, h: 33,
+                   alignment: .leading) {
+                Text(label)
+                    .font(lcdSmallFont(u: u, size: fGuide))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
         }
     }
 
@@ -626,238 +848,111 @@ struct ReceiverView: View {
         }
     }
 
-    /// ページの印（「1/ 2」と、続きがある方向の三角）。
-    /// 実機の一覧画面の下段に出る。
-    private func pageIndicator(page: Int, pages: Int) -> some View {
-        HStack {
-            Text("\(page + 1)/  \(pages)")
-                .font(lcdValueFont(12))
-                .foregroundStyle(.white)
-            Spacer()
-            Text(page < pages - 1 ? "▼" : (page > 0 ? "▲" : " "))
-                .font(.system(size: 11))
-                .foregroundStyle(.white)
-        }
-    }
-
-    /// 2列×4行の格子の一覧（ステップ選択、セットモードの分類）。
-    /// 実機どおり、左の列を上から埋めて右の列へ続き、値は
-    /// 右寄せ、行の下に点線、選択中のマスは反転する。
-    private var gridDisplay: some View {
-        let rows = receiverState.currentRows
-        let perPage = 8
-        let pages = max(1, (rows.count + perPage - 1) / perPage)
-        let page = min(receiverState.selectionIndex / perPage, pages - 1)
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .top, spacing: 16) {
-                gridColumn(rows: rows, page: page, column: 0)
-                gridColumn(rows: rows, page: page, column: 1)
+    /// 一覧画面（選択画面、セットモード、調整画面）の骨格。
+    /// 調整画面（スケルチ、1MHz、メモリー番号）は実機の画面を
+    /// 取り出せていないため未測定で、一覧の帯（y 59〜177）に
+    /// 内容を置いている。
+    @ViewBuilder
+    private func listCanvas(u: CGFloat) -> some View {
+        lcdHeader(u: u, title: screenTitle)
+        switch receiverState.screen {
+        case .sqlAdjust:
+            sqlContent(u: u)
+        case .mhzAdjust:
+            mhzContent(u: u)
+        case .memoryFormNumber:
+            numberContent(u: u)
+        default:
+            if isGridScreen {
+                gridCells(u: u)
+            } else if isFormScreen {
+                formCells(u: u)
+            } else {
+                singleCells(u: u)
             }
-            if pages > 1 {
-                pageIndicator(page: page, pages: pages)
-            }
+            pageIndicator(u: u)
         }
-    }
-
-    private func gridColumn(rows: [ReceiverState.ListRow], page: Int,
-                            column: Int) -> some View {
-        VStack(spacing: 0) {
-            ForEach(0..<4, id: \.self) { row in
-                let index = page * 8 + column * 4 + row
-                if index < rows.count {
-                    gridCell(title: rows[index].title,
-                             selected: index == receiverState.selectionIndex)
-                } else {
-                    Color.clear.frame(height: 31)
-                }
+        if let notice = receiverState.notice {
+            placed(u: u, x: 11, y: 181, w: 298, h: 17, alignment: .leading) {
+                Text(notice)
+                    .font(lcdSmallFont(u: u, size: fFrame))
+                    .foregroundStyle(Color(white: 0.85))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             }
         }
-        .frame(maxWidth: .infinity)
+        guideBar(u: u)
     }
 
-    private func gridCell(title: String, selected: Bool) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Spacer()
-                Text(title)
-                    .font(lcdValueFont(16))
-                    .foregroundStyle(selected ? .black : .white)
+    private func sqlContent(u: CGFloat) -> some View {
+        Group {
+            placed(u: u, x: 11, y: 59, w: 200, h: 34, alignment: .leading) {
+                Text("SQL \(receiverState.sqlLevel)")
+                    .font(lcdDigitFont(u: u, size: 34))
+                    .foregroundStyle(.white)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 4)
-            .frame(maxHeight: .infinity)
-            .background(selected ? Color.white : Color.clear)
-            if !selected {
-                dottedLine
-            }
-        }
-        .frame(height: 31)
-    }
-
-    /// 右側の1列の一覧（モード選択、セットモードの項目と値、
-    /// 確認など）。実機どおり値は右寄せ、行の下に点線、
-    /// 選択中の行は反転する。4行を超える場合はページに分ける。
-    private var singleColumnDisplay: some View {
-        let rows = receiverState.currentRows
-        let perPage = 4
-        let pages = max(1, (rows.count + perPage - 1) / perPage)
-        let page = min(receiverState.selectionIndex / perPage, pages - 1)
-        return VStack(alignment: .leading, spacing: 4) {
-            VStack(spacing: 0) {
-                if rows.isEmpty {
-                    HStack {
-                        Spacer()
-                        Text("（なし）")
-                            .font(lcdValueFont(14))
-                            .foregroundStyle(Color(white: 0.6))
-                    }
-                    .frame(height: 31)
-                }
-                ForEach(0..<perPage, id: \.self) { slot in
-                    let index = page * perPage + slot
-                    if index < rows.count {
-                        singleRow(row: rows[index],
-                                  selected: index == receiverState.selectionIndex)
-                    } else if !rows.isEmpty {
-                        Color.clear.frame(height: 31)
-                    }
-                }
-            }
-            .padding(.leading, 118)
-            if pages > 1 {
-                pageIndicator(page: page, pages: pages)
-            }
-        }
-    }
-
-    private func singleRow(row: ReceiverState.ListRow,
-                           selected: Bool) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Spacer()
-                Text(row.title)
-                    .font(lcdValueFont(16))
-                    .foregroundStyle(selected ? .black : .white)
-                    .lineLimit(1)
-                if let detail = row.detail {
-                    Text(detail)
-                        .font(lcdValueFont(13))
-                        .foregroundStyle(selected
-                            ? .black : Color(white: 0.7))
-                        .lineLimit(1)
-                }
-            }
-            .padding(.horizontal, 4)
-            .frame(maxHeight: .infinity)
-            .background(selected ? Color.white : Color.clear)
-            if !selected {
-                dottedLine
-            }
-        }
-        .frame(height: 31)
-    }
-
-    /// メモリー書込フォーム。実機どおり、左に項目名、右に値を
-    /// 右寄せで出し、値の下に点線を引く。選択中の行は値が
-    /// 反転する（値の無い行は行全体が反転する）。4行を超える
-    /// 場合はページに分ける。
-    private var formDisplay: some View {
-        let rows = receiverState.currentRows
-        let perPage = 4
-        let pages = max(1, (rows.count + perPage - 1) / perPage)
-        let page = min(receiverState.selectionIndex / perPage, pages - 1)
-        return VStack(alignment: .leading, spacing: 4) {
-            ForEach(0..<perPage, id: \.self) { slot in
-                let index = page * perPage + slot
-                if index < rows.count {
-                    formRow(row: rows[index],
-                            selected: index == receiverState.selectionIndex)
-                } else {
-                    Color.clear.frame(height: 31)
-                }
-            }
-            if pages > 1 {
-                pageIndicator(page: page, pages: pages)
-            }
-        }
-    }
-
-    private func formRow(row: ReceiverState.ListRow,
-                         selected: Bool) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text(row.title)
-                    .font(lcdTextFont(15))
-                    .foregroundStyle(
-                        selected && row.detail == nil ? .black : .white)
-                    .lineLimit(1)
-                Spacer()
-                if let detail = row.detail {
-                    Text(detail)
-                        .font(lcdValueFont(16))
-                        .foregroundStyle(selected ? .black : .white)
-                        .lineLimit(1)
-                        .padding(.horizontal, 4)
-                        .background(selected ? Color.white : Color.clear)
-                }
-            }
-            .padding(.horizontal, 2)
-            .frame(maxHeight: .infinity)
-            .background(
-                selected && row.detail == nil ? Color.white : Color.clear)
-            HStack(spacing: 0) {
-                Color.clear.frame(width: 140)
-                if !selected {
-                    dottedLine
-                }
-            }
-            .frame(height: 1)
-        }
-        .frame(height: 31)
-    }
-
-    private var sqlDisplay: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("SQL \(receiverState.sqlLevel)")
-                .font(lcdDigitFont(24))
-                .foregroundStyle(.white)
-            HStack(spacing: 2) {
-                ForEach(0..<16, id: \.self) { index in
-                    Rectangle()
-                        .fill(receiverState.sqlLevel * 16 / 33 > index
+            ForEach(0..<16, id: \.self) { index in
+                placed(u: u, x: 11 + 18.6 * CGFloat(index), y: 110,
+                       w: 15, h: 12) {
+                    Rectangle().fill(
+                        receiverState.sqlLevel * 16 / 33 > index
                             ? Color.white : Color(white: 0.25))
-                        .frame(height: 12)
                 }
             }
-            Text("ダイヤルボタン / 2・8キーで調整 / MONI: 戻る")
-                .font(lcdTextFont(11))
-                .foregroundStyle(Color(white: 0.7))
+            placed(u: u, x: 11, y: 140, w: 298, h: 17, alignment: .leading) {
+                Text("ダイヤルボタン / 2・8キーで調整 / MONI: 戻る")
+                    .font(lcdSmallFont(u: u, size: fHint))
+                    .foregroundStyle(Color(white: 0.7))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
         }
     }
 
-    private var mhzDisplay: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("1MHz ステップ")
-                .font(lcdTextFont(14))
-                .foregroundStyle(Color(white: 0.8))
-            frequencyRow(hz: receiverState.vfoFrequencyHz)
-            Text("ダイヤルボタン / 2・8キーで調整 / MONI: 確定")
-                .font(lcdTextFont(11))
-                .foregroundStyle(Color(white: 0.7))
+    private func mhzContent(u: CGFloat) -> some View {
+        Group {
+            placed(u: u, x: 11, y: 59, w: 200, h: 20, alignment: .leading) {
+                Text("1MHz ステップ")
+                    .font(lcdSmallFont(u: u, size: 20))
+                    .foregroundStyle(Color(white: 0.8))
+                    .lineLimit(1)
+            }
+            placed(u: u, x: 21, y: 103, w: 291, h: 51, alignment: .leading) {
+                frequencyContent(u: u, hz: receiverState.vfoFrequencyHz)
+            }
+            placed(u: u, x: 11, y: 165, w: 298, h: 17, alignment: .leading) {
+                Text("ダイヤルボタン / 2・8キーで調整 / MONI: 確定")
+                    .font(lcdSmallFont(u: u, size: fHint))
+                    .foregroundStyle(Color(white: 0.7))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
         }
     }
 
-    private var numberDisplay: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("メモリー番号")
-                .font(lcdTextFont(14))
-                .foregroundStyle(Color(white: 0.8))
-            Text(String(format: "%03d", receiverState.memoryForm?.number ?? 0))
-                .font(lcdDigitFont(40))
-                .foregroundStyle(.white)
-            Text("ダイヤルボタン / 2・8キーで変更 / SET: 戻る")
-                .font(lcdTextFont(11))
-                .foregroundStyle(Color(white: 0.7))
+    private func numberContent(u: CGFloat) -> some View {
+        Group {
+            placed(u: u, x: 11, y: 59, w: 200, h: 20, alignment: .leading) {
+                Text("メモリー番号")
+                    .font(lcdSmallFont(u: u, size: 20))
+                    .foregroundStyle(Color(white: 0.8))
+                    .lineLimit(1)
+            }
+            placed(u: u, x: 11, y: 88, w: 200, h: 56, alignment: .leading) {
+                Text(String(format: "%03d",
+                            receiverState.memoryForm?.number ?? 0))
+                    .font(lcdDigitFont(u: u, size: 57))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            }
+            placed(u: u, x: 11, y: 160, w: 298, h: 17, alignment: .leading) {
+                Text("ダイヤルボタン / 2・8キーで変更 / SET: 戻る")
+                    .font(lcdSmallFont(u: u, size: fHint))
+                    .foregroundStyle(Color(white: 0.7))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
         }
     }
 
@@ -951,30 +1046,30 @@ struct ReceiverView: View {
     }
 }
 
-/// LCD の見出しラベル（MODE、STEP など）
-private extension Text {
-    func lcdLabel() -> some View {
-        self.font(.system(size: 11, weight: .semibold).monospacedDigit())
-            .foregroundStyle(Color(white: 0.85))
-    }
-}
+/// LCD の点線を描く図形。dotW の幅の点を pitch の間隔で並べる
+/// （横向きは高さ、縦向きは幅いっぱいの点になる）。
+private struct LCDDots: Shape {
+    var dotW: CGFloat
+    var pitch: CGFloat
+    var vertical: Bool = false
 
-/// 横方向の1本線。点線の区切りを描くために使う。
-private struct DottedLine: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.midY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
-        return path
-    }
-}
-
-/// 縦方向の1本線。点線の仕切りを描くために使う。
-private struct VerticalDottedLine: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: rect.midX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+        if vertical {
+            var y = rect.minY
+            while y + dotW <= rect.maxY + 0.01 {
+                path.addRect(CGRect(x: rect.minX, y: y,
+                                    width: rect.width, height: dotW))
+                y += pitch
+            }
+        } else {
+            var x = rect.minX
+            while x + dotW <= rect.maxX + 0.01 {
+                path.addRect(CGRect(x: x, y: rect.minY,
+                                    width: dotW, height: rect.height))
+                x += pitch
+            }
+        }
         return path
     }
 }
