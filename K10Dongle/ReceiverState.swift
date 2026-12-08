@@ -143,6 +143,10 @@ final class ReceiverState: ObservableObject {
     @Published private(set) var selectedMode: StreamMode = .t61
     /// パックの方式名（モードが無いパック向けの表示用）
     @Published private(set) var packDisplayName: String?
+    /// 方式データが読み込まれていないときに状態行へ出す文言。
+    /// 選べる方式が無い理由と、読み込み先をあわせて伝える。
+    static let noPackNotice =
+        "方式データが読み込まれていません。セットモードの「方式データ」から読み込んでください"
     /// モード選択が決まったときの依頼先。ContentView が
     /// ParameterPackStore へつなぐ。
     var onStreamModeRequested: ((StreamMode) -> Void)?
@@ -441,6 +445,12 @@ final class ReceiverState: ObservableObject {
         case .modeGenre:
             let index = availableModes.firstIndex(of: selectedMode) ?? 0
             openScreen(.modeDetail, selection: index)
+            if availableModes.isEmpty {
+                // 方式データが無いときも詳細画面は出す。選べる
+                // 方式が無いことは一覧の空きで、理由と読み込み先は
+                // 通知で伝える。
+                setNotice(Self.noPackNotice)
+            }
         case .modeDetail:
             let mode = availableModes[selectionIndex]
             selectedMode = mode
@@ -492,7 +502,8 @@ final class ReceiverState: ObservableObject {
             // 周波数は直接入力で編集する。確定先はフォーム。
             startEntry(target: .memoryForm)
         case 2:
-            // 方式は選べる範囲で順に切り替える
+            // 方式は選べる範囲で順に切り替える。方式データが
+            // 無いときは、切り替えられない理由を通知で伝える。
             if !availableModes.isEmpty {
                 let current = memoryForm?.mode
                 let next: StreamMode?
@@ -503,6 +514,8 @@ final class ReceiverState: ObservableObject {
                     next = availableModes.first
                 }
                 memoryForm?.mode = next
+            } else {
+                setNotice(Self.noPackNotice)
             }
         case 3:
             stepReturnToForm = true
@@ -652,9 +665,9 @@ final class ReceiverState: ObservableObject {
             sqlReturnToSetItems = true
             openScreen(.sqlAdjust)
         case .modeSelect:
-            if !availableModes.isEmpty {
-                openScreen(.modeGenre)
-            }
+            // 方式データが無くてもジャンル選択は出す（MODE
+            // キーと同じ扱い）。
+            openScreen(.modeGenre)
         case .panel(let action):
             pendingAction = action
             if action == .openRecordings || action == .importPack {
@@ -897,7 +910,9 @@ final class ReceiverState: ObservableObject {
                 // 方式ごとの設定値の置き場がまだ無いため持たない。
                 return
             }
-            guard !availableModes.isEmpty else { return }
+            // 方式データの有無にかかわらず、ジャンル選択は
+            // 必ず出す。方式データが無いときは、詳細画面で
+            // 選べる方式が無いことが分かるようにする。
             openScreen(.modeGenre)
         default:
             break

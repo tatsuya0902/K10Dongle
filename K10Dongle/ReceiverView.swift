@@ -573,7 +573,9 @@ struct ReceiverView: View {
                 Text(notice)
                     .font(lcdTextFont(11))
                     .foregroundStyle(Color(white: 0.8))
-                    .lineLimit(1)
+                    // 方式データ未読込の通知など、案内が長い
+                    // ときは2行まで出す（途中で切らない）。
+                    .lineLimit(2)
             }
             guideBar
         }
