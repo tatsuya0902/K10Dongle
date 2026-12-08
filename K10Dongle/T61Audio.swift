@@ -62,7 +62,7 @@ enum T61SessionDecoder {
         let wavURL = decodedWavURL(dir)
         guard writeWav(pcm: pcm, to: wavURL) else { return nil }
         let statsObj: [String: Any] = [
-            "mode": pack.name,
+            "mode": pack.displayName,
             "format": "B",
             "frames": result.stats.frames,
             "blocks": result.stats.blocks,
