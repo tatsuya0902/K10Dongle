@@ -51,6 +51,7 @@ struct SessionListView: View {
                                 .accessibilityLabel("書き出し")
                             }
                             DecodeControls(session: session, player: player)
+                            T98ExportControls(session: session)
                         }
                         .padding(.vertical, 4)
                     }
@@ -133,7 +134,10 @@ private struct DecodeControls: View {
     private var wavURL: URL { T61SessionDecoder.decodedWavURL(dir) }
     private var canDecode: Bool {
         guard let pack = packStore.currentPack else { return false }
-        return pack.t61 != nil && pack.mcelp != nil
+        guard pack.t61 != nil && pack.mcelp != nil else { return false }
+        // 方式の違うセッションへ T61 の復号を誤って適用しない。
+        // セッション側に識別子が無い（古い）場合は従来どおり許可する。
+        return session.modeId.isEmpty || session.modeId == pack.modeId
     }
     private var isPlayingThis: Bool {
         player.playingURL == wavURL && player.isPlaying
@@ -199,6 +203,75 @@ private struct DecodeControls: View {
                 if let outcome {
                     stats = outcome.stats
                     hasWav = true
+                } else {
+                    failed = true
+                }
+            }
+        }
+    }
+}
+
+/// T98 セッションのパソコン側向け書き出しの操作。
+/// シンボル列の詳細記録（symbols.jsonl）があるセッションで、
+/// 方式データに T98 の値が入っているときだけ出す。
+/// 生成すると t98.burst / t98.llr / t98_export.json がセッションに
+/// 増え、書き出しにも一緒に出る。
+private struct T98ExportControls: View {
+    let session: SessionInfo
+    @EnvironmentObject private var packStore: ParameterPackStore
+    @State private var outcome: T98SessionExport.Outcome?
+    @State private var exporting = false
+    @State private var failed = false
+
+    private var dir: URL { SessionStore.directoryURL(for: session.id) }
+    private var canExport: Bool {
+        guard session.hasSymbols, let pack = packStore.currentPack else { return false }
+        guard pack.t98 != nil else { return false }
+        return session.modeId.isEmpty || session.modeId == pack.modeId
+    }
+
+    var body: some View {
+        Group {
+            if canExport {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 12) {
+                        Button(outcome != nil ? "T98再書き出し" : "T98書き出し") { export() }
+                            .disabled(exporting)
+                        if exporting {
+                            ProgressView()
+                        }
+                    }
+                    .font(.subheadline)
+                    .buttonStyle(.borderless)
+                    if let outcome {
+                        Text("T98: フレーム \(outcome.framesFound) / バースト \(outcome.bursts) / 欠け \(outcome.missingSymbols) シンボル")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if failed {
+                        Text("書き出しできませんでした")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+        }
+        .onAppear {
+            outcome = T98SessionExport.loadOutcome(dir)
+        }
+    }
+
+    private func export() {
+        guard let pack = packStore.currentPack, !exporting else { return }
+        exporting = true
+        failed = false
+        let dir = dir
+        Task.detached(priority: .userInitiated) {
+            let result = T98SessionExport.exportSession(dir: dir, pack: pack)
+            await MainActor.run {
+                exporting = false
+                if let result {
+                    outcome = result
                 } else {
                     failed = true
                 }

@@ -217,6 +217,13 @@ final class StreamReceiver: ObservableObject {
             crc: crcFieldWasFFFF ? "ffff" : "ok",
             payloadLength: payloadLength, rssi: rssi)
         recorder?.appendFrame(bits: frame.bits, soft: frame.soft, rssi: rssi)
+        // 方式が要るセッションでは、通算位置つきの詳細記録も残す
+        // （T98 の書き出しで、欠けの位置を含めて復元するため）。
+        if recorder?.wantsSymbolDetail == true {
+            recorder?.appendSymbols(
+                seq: frame.sequence, endPosition: frame.symbolEndPosition,
+                droppedTotal: frame.droppedTotal, symbols: frame.symbols)
+        }
     }
 
     // MARK: - セッション集計

@@ -26,6 +26,30 @@ struct ParameterPack: Codable, Equatable {
     var t61: T61Parameters?
     /// M-CELP 復号用の表一式（形式バージョン2で追加。無い方式では nil）
     var mcelp: McelpTables?
+    /// T98（デジタル簡易無線）用の値一式（無い方式では nil）
+    var t98: T98Parameters?
+}
+
+/// デジタル簡易無線（STD-T98、登録局）用の値一式。
+///
+/// 同期語やレベル対応などの方式パラメータはアプリのビルドには
+/// 入れず、この形で方式データから読み込む。アプリ側は、受けた
+/// シンボル列の保存と、パソコン側の公開実装（SPEAR／
+/// std-t98-receiver）へ渡す書き出しにだけ使う。
+struct T98Parameters: Codable, Equatable {
+    /// 同期語（dibit の並び）
+    var syncDibits: [Int]
+    /// 同期語の許容不一致数（シンボル単位）
+    var syncMaxMismatch: Int
+    /// 1フレームのシンボル数
+    var frameSymbols: Int
+    /// dibit（0〜3）からシンボルレベルへの対応表（4要素、添字が dibit）
+    var levelByDibit: [Int]
+    /// ホワイトニングの符号反転列（同期語の直後からのシンボルに
+    /// 順に適用する。1 の位置で符号を反転する）
+    var whiteningSigns: [Int]
+    /// LLR への拡大係数（公開実装の kLlrScale と同じ意味）
+    var llrScale: Int
 }
 
 /// 消防 T61（STD-T61、形式B）の復号に要る値一式。

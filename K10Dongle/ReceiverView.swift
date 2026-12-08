@@ -204,7 +204,10 @@ struct ReceiverView: View {
                 } else {
                     try? recorder.start(
                         modeName: packStore.currentPack?.displayName,
-                        frequencyHz: receiverState.frequencyHz)
+                        frequencyHz: receiverState.frequencyHz,
+                        modeId: packStore.currentPack?.modeId,
+                        symbolRateHz: packStore.currentPack?.symbolRateHz,
+                        recordSymbolDetail: packStore.currentPack?.t98 != nil)
                 }
             }
             functionKey(title: "セッション") { onShowSessions() }

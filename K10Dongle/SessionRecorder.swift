@@ -9,6 +9,8 @@ import Foundation
 /// - frames.jsonl      : フレーム単位の記録（シンボル列を展開したもの）
 /// - stream_frames.jsonl: シンボル列の枠ごとの記録（通し番号・通算位置・CRC）
 /// - control_frames.jsonl: シンボル列以外の枠の記録（種別723の応答など）
+/// - symbols.jsonl     : シンボル列の詳細記録（枠ごとの通算位置・落とした
+///   累計・dibit・信頼度）。方式が要る場合だけ書く（T98 の書き出し用）
 /// - summary.json      : 停止時に書く欠け集計（streamSummaryProvider が返す）
 ///
 /// 生バイト列は意味づけせずそのまま残す。枠の切り分けと集計は
@@ -20,6 +22,10 @@ final class SessionRecorder: ObservableObject {
     @Published private(set) var currentSessionName: String?
     @Published private(set) var recordedByteCount: Int = 0
 
+    /// このセッションで symbols.jsonl（シンボル列の詳細記録）を書くかどうか。
+    /// start で決まり、StreamReceiver が参照する。
+    private(set) var wantsSymbolDetail = false
+
     /// 停止時に欠け集計を受け取る先。ContentView が StreamReceiver へつなぐ。
     /// nil を返した場合は summary.json を書かない。
     var streamSummaryProvider: (() -> [String: Any]?)?
@@ -30,6 +36,7 @@ final class SessionRecorder: ObservableObject {
     private var framesHandle: FileHandle?
     private var streamFramesHandle: FileHandle?
     private var controlFramesHandle: FileHandle?
+    private var symbolsHandle: FileHandle?
     private var startedAt: Date?
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
@@ -44,7 +51,9 @@ final class SessionRecorder: ObservableObject {
 
     // MARK: - 開始 / 停止
 
-    func start(modeName: String?, frequencyHz: Double) throws {
+    func start(modeName: String?, frequencyHz: Double,
+               modeId: String? = nil, symbolRateHz: Int? = nil,
+               recordSymbolDetail: Bool = false) throws {
         guard !isRecording else { return }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -53,12 +62,16 @@ final class SessionRecorder: ObservableObject {
         let dir = Self.sessionsRoot.appendingPathComponent(name, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        let meta: [String: Any] = [
+        // 方式の識別子とシンボルレートも残し、後からセッションの
+        // 方式を取り違えないようにする（T61 と T98 の区別など）。
+        var meta: [String: Any] = [
             "formatVersion": Self.formatVersion,
             "startedAt": ISO8601DateFormatter().string(from: Date()),
             "modeName": modeName ?? "",
             "frequencyHz": frequencyHz,
         ]
+        if let modeId { meta["modeId"] = modeId }
+        if let symbolRateHz { meta["symbolRateHz"] = symbolRateHz }
         let metaData = try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
         try metaData.write(to: dir.appendingPathComponent("meta.json"))
 
@@ -71,6 +84,12 @@ final class SessionRecorder: ObservableObject {
         framesHandle = try FileHandle(forWritingTo: dir.appendingPathComponent("frames.jsonl"))
         streamFramesHandle = try FileHandle(forWritingTo: dir.appendingPathComponent("stream_frames.jsonl"))
         controlFramesHandle = try FileHandle(forWritingTo: dir.appendingPathComponent("control_frames.jsonl"))
+        if recordSymbolDetail {
+            let url = dir.appendingPathComponent("symbols.jsonl")
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            symbolsHandle = try FileHandle(forWritingTo: url)
+        }
+        wantsSymbolDetail = recordSymbolDetail
 
         sessionDirectory = dir
         startedAt = Date()
@@ -89,7 +108,7 @@ final class SessionRecorder: ObservableObject {
             try? data.write(to: dir.appendingPathComponent("summary.json"))
         }
         for handle in [streamHandle, chunksHandle, framesHandle, streamFramesHandle,
-                       controlFramesHandle] {
+                       controlFramesHandle, symbolsHandle] {
             try? handle?.close()
         }
         streamHandle = nil
@@ -97,6 +116,8 @@ final class SessionRecorder: ObservableObject {
         framesHandle = nil
         streamFramesHandle = nil
         controlFramesHandle = nil
+        symbolsHandle = nil
+        wantsSymbolDetail = false
         sessionDirectory = nil
         startedAt = nil
         currentSessionName = nil
@@ -153,6 +174,25 @@ final class SessionRecorder: ObservableObject {
         writeJSONLine(line, to: streamFramesHandle)
     }
 
+    /// シンボル列の詳細記録（symbols.jsonl）。StreamReceiver が、
+    /// 方式が要るセッション（wantsSymbolDetail）でのみ呼ぶ。
+    /// 枠ごとの通算位置と落とした累計を一緒に残すので、後から
+    /// 欠けの位置を含めて連続したシンボル列を復元できる。
+    /// dibit と信頼度は生の値のまま（意味づけはここではしない）。
+    func appendSymbols(seq: UInt16, endPosition: UInt32, droppedTotal: UInt32,
+                       symbols: [(dibit: UInt8, confidence: UInt8)]) {
+        guard isRecording, let symbolsHandle, let startedAt else { return }
+        let line: [String: Any] = [
+            "tMs": Int(Date().timeIntervalSince(startedAt) * 1000),
+            "seq": Int(seq),
+            "pos": Int(endPosition),
+            "dropped": Int(droppedTotal),
+            "dibits": symbols.map { Int($0.dibit) },
+            "conf": symbols.map { Int($0.confidence) },
+        ]
+        writeJSONLine(line, to: symbolsHandle)
+    }
+
     /// シンボル列（種別 728）以外の枠の記録。StreamReceiver が呼ぶ。
     /// 種別723の応答は flag（+4 の u32。0 = 停止中、0以外 = 取り込み中）も
     /// 残す。それ以外の種別は種別だけを残す。
@@ -183,6 +223,12 @@ struct SessionInfo: Identifiable {
     let id: String          // フォルダ名
     let startedAtText: String
     let modeName: String
+    /// 方式の識別子（meta.json に無い古いセッションでは空）
+    let modeId: String
+    /// シンボルレート（meta.json に無ければ nil）
+    let symbolRateHz: Int?
+    /// symbols.jsonl（シンボル列の詳細記録）があるかどうか
+    let hasSymbols: Bool
     let totalBytes: Int
 
     var sizeText: String {
@@ -201,6 +247,8 @@ enum SessionStore {
             .map { dir in
                 var total = 0
                 var modeName = ""
+                var modeId = ""
+                var symbolRateHz: Int?
                 if let files = try? FileManager.default.contentsOfDirectory(
                     at: dir, includingPropertiesForKeys: [.fileSizeKey]) {
                     for file in files {
@@ -210,11 +258,18 @@ enum SessionStore {
                 if let metaData = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
                    let meta = try? JSONSerialization.jsonObject(with: metaData) as? [String: Any] {
                     modeName = meta["modeName"] as? String ?? ""
+                    modeId = meta["modeId"] as? String ?? ""
+                    symbolRateHz = meta["symbolRateHz"] as? Int
                 }
+                let hasSymbols = FileManager.default.fileExists(
+                    atPath: dir.appendingPathComponent("symbols.jsonl").path)
                 return SessionInfo(
                     id: dir.lastPathComponent,
                     startedAtText: dir.lastPathComponent,
                     modeName: modeName,
+                    modeId: modeId,
+                    symbolRateHz: symbolRateHz,
+                    hasSymbols: hasSymbols,
                     totalBytes: total)
             }
     }
