@@ -749,15 +749,15 @@ struct ReceiverView: View {
             }
         } else {
             let parts = statusParts
-            // 状態表示は枠のセル (72px) より幅が広い文字列が
-            // ある (トリガー待機など)。置き枠ははみ出しを
-            // 許す形 (leading で左から出す) なので、上限は
-            // 枠の右端までの 213 にして切り詰めは起こさない。
+            // 状態表示は、枠の中央の区画 (文字の開始 x 96 から
+            // 右の縦点線 x 172 の手前まで) に収める。幅が
+            // 足りない文字列 (トリガー待機など) は、実機
+            // フォントの幅で測って末尾を詰める。
             placed(u: u, x: 96, y: 192, w: 72, h: 17, alignment: .leading) {
                 lcdBitmapOrText(parts.main ?? parts.sub ?? " ",
                                 kind: .menu, u: u,
                                 color: Color(white: 0.9),
-                                maxWidthPx: 213,
+                                maxWidthPx: 72,
                                 fallbackFont: lcdSmallFont(
                                     u: u, size: fFrame))
             }
@@ -765,7 +765,7 @@ struct ReceiverView: View {
                 lcdBitmapOrText(parts.main != nil ? (parts.sub ?? " ") : " ",
                                 kind: .menu, u: u,
                                 color: Color(white: 0.9),
-                                maxWidthPx: 213,
+                                maxWidthPx: 72,
                                 fallbackFont: lcdSmallFont(
                                     u: u, size: fFrame))
             }
