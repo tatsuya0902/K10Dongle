@@ -1062,9 +1062,7 @@ final class ReceiverState: ObservableObject {
 
     /// 調整画面（スケルチ、1MHz、メモリー番号）での値の増減。
     /// 数字キー（2/4=減、8/6=増）から pressDigit 経由で呼ばれる。
-    /// ダイヤルは置かない（本人の決定）ため、受信画面での
-    /// ステップ移動やチャンネル送りは持たない。周波数の変更は
-    /// 直接入力とメモリー呼び出しだけ。
+    /// ダイヤルボタンからも同じ画面を調整できる（dial を参照）。
     private func adjustValue(by delta: Int) {
         guard delta != 0, !keyLocked, !isEnteringFrequency else { return }
         switch screen {
@@ -1081,6 +1079,58 @@ final class ReceiverState: ObservableObject {
         default:
             break
         }
+    }
+
+    // MARK: - ダイヤルボタン
+
+    /// ダイヤルボタン（画面下の左右独立したボタン）からの
+    /// ステップ操作。プラスが時計回り（右ボタン）。
+    /// 働きは DJ-X100 の上ダイヤルの仕様どおり：受信画面では
+    /// ステップ幅で周波数が動き（FUNC 中は10倍ステップ）、
+    /// メモリーモードではチャンネル送り、選択画面ではカーソル
+    /// 移動、調整画面では値の増減になる。
+    func dial(_ clicks: Int) {
+        guard clicks != 0, !keyLocked, !isEnteringFrequency else { return }
+        switch screen {
+        case .receive:
+            if operatingMode == .vfo {
+                let factor = funcActive ? 10.0 : 1.0
+                let next = vfoFrequencyHz + Double(clicks) * stepHz * factor
+                vfoFrequencyHz = min(max(next, 18_000_000), 1_160_000_000)
+            } else {
+                moveChannel(by: clicks * (funcActive ? 10 : 1))
+            }
+        case .sqlAdjust:
+            sqlLevel = min(max(sqlLevel + clicks, 0), 32)
+            saveSettings()
+        case .mhzAdjust:
+            let next = vfoFrequencyHz + Double(clicks) * 1_000_000
+            vfoFrequencyHz = min(max(next, 18_000_000), 1_160_000_000)
+        case .memoryFormNumber:
+            if let form = memoryForm {
+                memoryForm?.number = min(max(form.number + clicks, 1), 999)
+            }
+        default:
+            if isListScreen {
+                let count = currentRows.count
+                if count > 0 {
+                    selectionIndex = min(max(selectionIndex + clicks, 0), count - 1)
+                }
+            }
+        }
+    }
+
+    /// メモリーモードでのチャンネル送り。登録済みチャンネルの
+    /// 並びを循環する。
+    private func moveChannel(by delta: Int) {
+        guard !memories.isEmpty else { return }
+        let numbers = memories.map(\.number)
+        let current = currentChannelNumber.flatMap {
+            numbers.firstIndex(of: $0)
+        } ?? 0
+        var next = (current + delta) % numbers.count
+        if next < 0 { next += numbers.count }
+        recallChannel(numbers[next])
     }
 
     // MARK: - 1MHz ステップ調整

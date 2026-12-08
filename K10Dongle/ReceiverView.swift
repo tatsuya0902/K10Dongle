@@ -3,14 +3,22 @@ import UniformTypeIdentifiers
 
 /// DJ-X100 の前面パネルに倣ったメイン画面。
 ///
-/// 配置は、画面の上寄りに表示部（LCD 320×240 の基本表示の
-/// 再現）と4列×4行のキー部を置き、画面の下に MONI と FUNC の
-/// 幅広ボタンを横並びで置く。ダイヤルは置かない（本人の決定）。
-/// 周波数の変更はテンキーの直接入力とメモリー呼び出しだけにし、
-/// 調整画面（スケルチ、1MHz、メモリー番号）での値の増減は
-/// 数字キー（2/4で減、8/6で増）で行う。
+/// 配置は、画面の上寄りに表示部（LCD 320×240 の再現）と
+/// 4列×4行のキー部を置き、その下にダイヤルボタン（左右独立）、
+/// 画面の下に MONI と FUNC の幅広ボタンを横並びで置く。
+/// 周波数の変更はテンキーの直接入力、メモリー呼び出し、
+/// ダイヤルボタンでのステップ移動。調整画面（スケルチ、1MHz、
+/// メモリー番号）での値の増減はダイヤルボタンと数字キー
+/// （2/4で減、8/6で増）の両方で行う。
 /// SCAN の位置は、スキャンの実装方式が決まるまで空きにする
 /// （押しても動かないキーは置かない）。
+///
+/// 表示部の描き方は、エミュレータの実画面（基本表示、モード
+/// 選択、ステップ選択、セットモード、メモリー書込）と照合して
+/// 寄せてある。タイトル行＋実線、右寄せの値と点線の区切り、
+/// 選択行の反転、下段のキーガイド（SET 決定／MONI 戻る／
+/// DIAL 選択）が実機の作法。フォントは、数字は角の丸い書体
+/// （SF Rounded）、見出しは幅の狭い書体で寄せる。
 ///
 /// 操作の状態と遷移は ReceiverState が持ち、この画面は状態を
 /// 描いてキーの入力を渡すだけにする。設定類は前面に出さず、
@@ -39,10 +47,11 @@ struct ReceiverView: View {
         ZStack {
             bodyColor.ignoresSafeArea()
             VStack(spacing: 8) {
-                // 表示部とキー部は上寄り、MONI と FUNC は
-                // 画面の下に置く
+                // 表示部とキー部は上寄り、ダイヤルボタンと
+                // MONI・FUNC は画面の下に置く
                 lcdSection
                 keypadSection
+                dialButtonRow
                 Spacer(minLength: 12)
                 bottomControlRow
             }
@@ -147,7 +156,32 @@ struct ReceiverView: View {
             recordingsCount: SessionStore.list().count)
     }
 
-    // MARK: - 下の操作子（MONI、FUNC）
+    // MARK: - 下の操作子（ダイヤルボタン、MONI、FUNC）
+
+    /// ダイヤルボタン。MONI・FUNC の行の上に置く、左右独立した
+    /// 2つのボタン。左が反時計回り（下げる）、右が時計回り
+    /// （上げる）で、働きは ReceiverState.dial が持つ。
+    /// 短押しで1クリック分、長押しで5クリック分を送る。
+    private var dialButtonRow: some View {
+        HStack(spacing: 8) {
+            PanelKey(
+                title: "↺",
+                subtitle: "DIAL",
+                height: 54,
+                background: keyBackground,
+                onTap: { receiverState.dial(-1) },
+                onLongPress: { receiverState.dial(-5) }
+            )
+            PanelKey(
+                title: "↻",
+                subtitle: "DIAL",
+                height: 54,
+                background: keyBackground,
+                onTap: { receiverState.dial(1) },
+                onLongPress: { receiverState.dial(5) }
+            )
+        }
+    }
 
     /// テンキーの下、画面の下端に横並びで置く幅広ボタン。
     /// MONI は押し続けの操作なので、下の余白（パディングと
@@ -171,6 +205,112 @@ struct ReceiverView: View {
                 onTap: { receiverState.pressFunc() },
                 onLongPress: { receiverState.pressFuncLong() }
             )
+        }
+    }
+
+    // MARK: - 表示部（LCD）の共通部品
+
+    /// 実機の見出し（VFO、MODE、SETTING など）の書体。
+    /// 幅の狭い太字で寄せる。
+    private var lcdTitleFont: Font {
+        .system(size: 19, weight: .bold).width(.condensed)
+    }
+
+    /// 実機の数字の書体。角の丸い書体で、桁の幅をそろえる。
+    private func lcdDigitFont(_ size: CGFloat,
+                              weight: Font.Weight = .semibold) -> Font {
+        .system(size: size, weight: weight, design: .rounded)
+            .monospacedDigit()
+    }
+
+    /// 実機の値（モード名、ステップ値など）の書体。
+    private func lcdValueFont(_ size: CGFloat,
+                              weight: Font.Weight = .semibold) -> Font {
+        .system(size: size, weight: weight).monospacedDigit()
+    }
+
+    /// 実機の小さい文字（状態表示など）の書体。
+    private func lcdTextFont(_ size: CGFloat,
+                             weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight)
+    }
+
+    /// タイトル行＋実線。全画面で共通（実機の作法）。
+    /// 右上は実機の USB アイコンの位置に、接続状態を出す。
+    private func lcdHeader(_ title: String) -> some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 8) {
+                Rectangle()
+                    .fill(Color.white)
+                    .frame(width: 3, height: 20)
+                Text(title)
+                    .font(lcdTitleFont)
+                    .foregroundStyle(.white)
+                if receiverState.funcActive {
+                    Text("FUNC")
+                        .font(lcdValueFont(10, weight: .bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Color.white)
+                }
+                if receiverState.keyLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white)
+                }
+                Spacer()
+                connectionIndicator
+            }
+            Rectangle()
+                .fill(Color(white: 0.85))
+                .frame(height: 1)
+        }
+    }
+
+    private var connectionIndicator: some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(connectionColor)
+                .frame(width: 8, height: 8)
+            Text(bleManager.connectionState == .subscribed ? "BLE" : "---")
+                .font(lcdValueFont(11))
+                .foregroundStyle(.white)
+        }
+    }
+
+    /// 実機の基本表示にある点線の区切り（横）。
+    private var dottedLine: some View {
+        DottedLine()
+            .stroke(Color(white: 0.7),
+                    style: StrokeStyle(lineWidth: 1, dash: [1.5, 3]))
+            .frame(height: 1)
+    }
+
+    /// 点線の区切り（縦）。MODE と STEP の間の仕切り。
+    private var verticalDottedLine: some View {
+        VerticalDottedLine()
+            .stroke(Color(white: 0.7),
+                    style: StrokeStyle(lineWidth: 1, dash: [1.5, 2.5]))
+            .frame(width: 1, height: 15)
+    }
+
+    /// MODE / STEP の行（基本表示と入力中表示で共通）。
+    /// STEP の値は実機どおり右端にそろえる。
+    private var modeStepRow: some View {
+        HStack(spacing: 10) {
+            Text("MODE")
+                .lcdLabel()
+            Text(receiverState.modeDisplayName)
+                .font(lcdValueFont(16))
+                .foregroundStyle(.white)
+            verticalDottedLine
+            Text("STEP")
+                .lcdLabel()
+            Spacer()
+            Text(ReceiverState.stepText(receiverState.effectiveStepHz))
+                .font(lcdValueFont(16))
+                .foregroundStyle(.white)
         }
     }
 
@@ -202,78 +342,32 @@ struct ReceiverView: View {
     // 基本表示
     private var receiveDisplay: some View {
         VStack(alignment: .leading, spacing: 5) {
-            // 最上段: 運用モード、FUNC、ロック、接続状態
+            lcdHeader(receiverState.operatingMode == .memory ? "MEM" : "VFO")
+            modeStepRow
+            dottedLine
+            // ネーム表示（メモリーネーム）。右端にチャンネル番号と
+            // オフセットステップの表示を出す
             HStack(spacing: 8) {
-                Text(receiverState.operatingMode == .memory ? "MEM" : "VFO")
-                    .font(.system(size: 17, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .overlay(Rectangle().stroke(Color.white, lineWidth: 1))
-                if receiverState.funcActive {
-                    Text("FUNC")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 4)
-                        .background(Color.white)
-                }
-                if receiverState.keyLocked {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white)
-                }
+                Text(receiverState.currentMemoryName ?? " ")
+                    .font(lcdTextFont(12))
+                    .foregroundStyle(Color(white: 0.8))
+                    .lineLimit(1)
                 Spacer()
-                // 実機のバッテリーアイコンの位置に、接続状態を出す
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(connectionColor)
-                        .frame(width: 8, height: 8)
-                    Text(bleManager.connectionState == .subscribed ? "BLE" : "---")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.white)
-                }
-            }
-            // 最上段の下の実線（実機の基本表示どおり）
-            Rectangle()
-                .fill(Color(white: 0.85))
-                .frame(height: 1)
-            // MODE / STEP の行
-            HStack(spacing: 14) {
-                HStack(spacing: 6) {
-                    Text("MODE")
-                        .lcdLabel()
-                    Text(receiverState.modeDisplayName)
-                        .font(.system(size: 16, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.white)
-                }
-                HStack(spacing: 6) {
-                    Text("STEP")
-                        .lcdLabel()
-                    Text(ReceiverState.stepText(receiverState.effectiveStepHz))
-                        .font(.system(size: 16, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.white)
-                }
                 if receiverState.offsetStepOn {
                     Text("OFFSET STEP")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .font(lcdValueFont(10))
                         .foregroundStyle(.white)
                 }
-                Spacer()
                 if receiverState.operatingMode == .memory,
                    let number = receiverState.currentChannelNumber {
                     Text(String(format: "%03d", number))
-                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                        .font(lcdValueFont(13))
                         .foregroundStyle(.white)
                 }
             }
             dottedLine
-            // ネーム表示（メモリーネーム）
-            Text(receiverState.currentMemoryName ?? " ")
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(Color(white: 0.75))
-                .lineLimit(1)
-            dottedLine
             Spacer(minLength: 2)
-            // 周波数表示
+            // 周波数表示（実機どおり左から出す）
             frequencyRow(hz: receiverState.frequencyHz)
             // BUSY と S メーター（実機のように横に伸びる帯）
             HStack(spacing: 8) {
@@ -282,16 +376,24 @@ struct ReceiverView: View {
             }
             dottedLine
             Spacer(minLength: 2)
-            // 左下: 状態・信号情報
-            HStack(spacing: 8) {
+            // 左下: 状態・信号情報。実機の復号情報の枠に倣い、
+            // 点線の枠で囲んで出す
+            HStack(alignment: .top, spacing: 8) {
                 Text(statusLine)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(Color(white: 0.8))
+                    .font(lcdTextFont(11))
+                    .foregroundStyle(Color(white: 0.9))
                     .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 2)
+                            .stroke(Color(white: 0.65),
+                                    style: StrokeStyle(
+                                        lineWidth: 1, dash: [2, 2.5])))
                 Spacer()
                 if streamReceiver.framesReceived > 0 {
                     Text("枠 \(streamReceiver.framesReceived) 欠け \(streamReceiver.bleLostFrames) CRC \(streamReceiver.crcFailures)")
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(lcdValueFont(10, weight: .regular))
                         .foregroundStyle(Color(white: 0.55))
                         .lineLimit(1)
                 }
@@ -299,45 +401,42 @@ struct ReceiverView: View {
         }
     }
 
-    /// 実機の基本表示にある点線の区切り。
-    private var dottedLine: some View {
-        DottedLine()
-            .stroke(Color(white: 0.7),
-                    style: StrokeStyle(lineWidth: 1, dash: [1.5, 3]))
-            .frame(height: 1)
-    }
-
     /// S メーター。BUSY の右に、幅いっぱいへ伸びる細い
     /// セグメントの帯で出す（実機の基本表示の形）。
     private var meterBand: some View {
-        HStack(spacing: 1.5) {
-            ForEach(0..<24, id: \.self) { index in
-                Rectangle()
-                    .fill(segmentColor(index, count: 24))
-                    .frame(height: 8)
+        VStack(spacing: 2) {
+            HStack(spacing: 1.5) {
+                ForEach(0..<28, id: \.self) { index in
+                    Rectangle()
+                        .fill(segmentColor(index, count: 28))
+                        .frame(height: 4)
+                }
             }
+            Rectangle()
+                .fill(Color(white: 0.4))
+                .frame(height: 1)
         }
     }
 
     private func frequencyRow(hz: Double) -> some View {
         let parts = ReceiverState.frequencyParts(hz)
         return HStack(alignment: .firstTextBaseline, spacing: 3) {
-            Spacer()
             Text(parts.integer)
-                .font(.system(size: 50, weight: .semibold, design: .monospaced))
+                .font(lcdDigitFont(50))
                 .foregroundStyle(.white)
             Text(".")
-                .font(.system(size: 50, weight: .semibold, design: .monospaced))
+                .font(lcdDigitFont(50))
                 .foregroundStyle(.white)
             Text(parts.fractionHigh)
-                .font(.system(size: 50, weight: .semibold, design: .monospaced))
+                .font(lcdDigitFont(50))
                 .foregroundStyle(.white)
             Text(parts.fractionLow)
-                .font(.system(size: 30, weight: .semibold, design: .monospaced))
+                .font(lcdDigitFont(26))
                 .foregroundStyle(.white)
             Text("MHz")
-                .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                .font(lcdDigitFont(15))
                 .foregroundStyle(.white)
+            Spacer()
         }
         .lineLimit(1)
         .minimumScaleFactor(0.6)
@@ -347,16 +446,18 @@ struct ReceiverView: View {
         Group {
             if streamReceiver.syncLocked {
                 Text("BUSY")
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .font(lcdValueFont(11, weight: .bold))
                     .foregroundStyle(.black)
                     .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
                     .background(Color.white)
             } else {
                 Text("BUSY")
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .font(lcdValueFont(11, weight: .bold))
                     .foregroundStyle(streamReceiver.signalPresent
                         ? .white : Color(white: 0.45))
                     .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
                     .overlay(Rectangle().stroke(
                         streamReceiver.signalPresent
                             ? Color.white : Color(white: 0.45),
@@ -403,133 +504,320 @@ struct ReceiverView: View {
         return parts.isEmpty ? " " : parts.joined(separator: " ")
     }
 
-    // 直接入力中の表示
+    // 直接入力中の表示。実機では基本表示のまま、周波数の位置に
+    // 打った桁だけが左から出るので、同じ骨格で描く。
     private var entryDisplay: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
+            lcdHeader(receiverState.entryTargetIsForm
+                      ? "WRITE"
+                      : (receiverState.operatingMode == .memory ? "MEM" : "VFO"))
+            modeStepRow
+            dottedLine
+            Text(" ")
+                .font(lcdTextFont(12))
+            dottedLine
+            Spacer(minLength: 2)
+            HStack(spacing: 3) {
+                Text(entryTypedText)
+                    .font(lcdDigitFont(50))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Spacer()
+            }
             HStack(spacing: 8) {
-                Text(receiverState.entryTargetIsForm ? "メモリー書込" : "VFO")
-                    .font(.system(size: 15, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white)
-                Spacer()
-                Text("周波数入力")
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(Color(white: 0.7))
+                busyIndicator
+                meterBand
             }
-            Spacer()
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Spacer()
-                Text(receiverState.entryMHzDigits.isEmpty
-                    ? "0" : receiverState.entryMHzDigits)
-                    .font(.system(size: 44, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white)
-                Text(".")
-                    .font(.system(size: 44, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(receiverState.entryDotPressed
-                        ? .white : Color(white: 0.4))
-                Text(entryFractionDisplay)
-                    .font(.system(size: 44, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white)
-                Text("MHz")
-                    .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white)
-            }
-            .lineLimit(1)
-            .minimumScaleFactor(0.6)
-            Spacer()
+            dottedLine
+            Spacer(minLength: 2)
             Text(receiverState.entryInvalid
                 ? "受信できない周波数です"
                 : "SET: 確定 / MONI: 取り消し")
-                .font(.system(size: 11, design: .monospaced))
+                .font(lcdTextFont(11))
                 .foregroundStyle(receiverState.entryInvalid
                     ? Color(red: 1.0, green: 0.45, blue: 0.45)
                     : Color(white: 0.8))
         }
     }
 
-    /// 入力中の小数部。打った桁の後ろは "-" で示す。
-    private var entryFractionDisplay: String {
-        let typed = receiverState.entryFractionDigits
-        return typed + String(repeating: "-", count: max(0, 6 - typed.count))
+    /// 入力中の桁。打った分だけを左から出す（実機の表示どおり）。
+    private var entryTypedText: String {
+        var text = receiverState.entryMHzDigits
+        if receiverState.entryDotPressed {
+            text += "." + receiverState.entryFractionDigits
+        }
+        return text
     }
 
-    // 選択画面・セットモードの表示
+    // MARK: - 選択画面・セットモードの表示
+
     private var listDisplay: some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                Text(screenTitle)
-                    .font(.system(size: 15, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white)
-                if receiverState.funcActive {
-                    Text("FUNC")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 3)
-                        .background(Color.white)
-                }
-                Spacer()
-                Text(screenHint)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(Color(white: 0.6))
-            }
-            Rectangle()
-                .fill(Color(white: 0.35))
-                .frame(height: 1)
+            lcdHeader(screenTitle)
             if receiverState.screen == .sqlAdjust {
                 sqlDisplay
             } else if receiverState.screen == .mhzAdjust {
                 mhzDisplay
             } else if receiverState.screen == .memoryFormNumber {
                 numberDisplay
+            } else if receiverState.screen == .stepSelect
+                        || receiverState.screen == .setCategory {
+                gridDisplay
+            } else if receiverState.screen == .memoryForm {
+                formDisplay
             } else {
-                rowsDisplay
+                singleColumnDisplay
             }
             Spacer(minLength: 0)
             if let notice = receiverState.notice {
                 Text(notice)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(lcdTextFont(11))
                     .foregroundStyle(Color(white: 0.8))
                     .lineLimit(1)
+            }
+            guideBar
+        }
+    }
+
+    /// 下段のキーガイド（実機の作法）。白い箱にキー名、
+    /// その右に働きを出す。
+    private var guideBar: some View {
+        HStack(spacing: 14) {
+            guideItem(boxTop: "SET", boxBottom: "⏎", label: "決定")
+            guideItem(boxTop: "MONI", boxBottom: "SQL", label: guideBackLabel)
+            guideItem(boxTop: "DIAL", boxBottom: nil, label: "選択")
+            Spacer()
+        }
+    }
+
+    private func guideItem(boxTop: String, boxBottom: String?,
+                           label: String) -> some View {
+        HStack(spacing: 5) {
+            VStack(spacing: 0) {
+                Text(boxTop)
+                    .font(.system(size: 10, weight: .bold))
+                if let boxBottom {
+                    Text(boxBottom)
+                        .font(.system(size: 8, weight: .bold))
+                }
+            }
+            .foregroundStyle(.black)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(
+                RoundedRectangle(cornerRadius: 4).fill(Color.white))
+            Text(label)
+                .font(lcdTextFont(12))
+                .foregroundStyle(.white)
+        }
+    }
+
+    /// MONI のガイドの文言。分類一覧とフォーム、調整画面では
+    /// 「戻る」、値の選択画面では実機どおり「キャンセル」。
+    private var guideBackLabel: String {
+        switch receiverState.screen {
+        case .setCategory, .memoryForm, .sqlAdjust, .mhzAdjust,
+             .memoryFormNumber:
+            return "戻る"
+        default:
+            return "キャンセル"
+        }
+    }
+
+    /// ページの印（「1/ 2」と、続きがある方向の三角）。
+    /// 実機の一覧画面の下段に出る。
+    private func pageIndicator(page: Int, pages: Int) -> some View {
+        HStack {
+            Text("\(page + 1)/  \(pages)")
+                .font(lcdValueFont(12))
+                .foregroundStyle(.white)
+            Spacer()
+            Text(page < pages - 1 ? "▼" : (page > 0 ? "▲" : " "))
+                .font(.system(size: 11))
+                .foregroundStyle(.white)
+        }
+    }
+
+    /// 2列×4行の格子の一覧（ステップ選択、セットモードの分類）。
+    /// 実機どおり、左の列を上から埋めて右の列へ続き、値は
+    /// 右寄せ、行の下に点線、選択中のマスは反転する。
+    private var gridDisplay: some View {
+        let rows = receiverState.currentRows
+        let perPage = 8
+        let pages = max(1, (rows.count + perPage - 1) / perPage)
+        let page = min(receiverState.selectionIndex / perPage, pages - 1)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 16) {
+                gridColumn(rows: rows, page: page, column: 0)
+                gridColumn(rows: rows, page: page, column: 1)
+            }
+            if pages > 1 {
+                pageIndicator(page: page, pages: pages)
             }
         }
     }
 
-    private var rowsDisplay: some View {
-        let rows = receiverState.currentRows
-        let selection = receiverState.selectionIndex
-        // 表示できる行数に合わせて、選択行が見える範囲を出す
-        let visibleCount = 6
-        let start = min(max(0, selection - visibleCount + 1),
-                        max(0, rows.count - visibleCount))
-        return VStack(alignment: .leading, spacing: 5) {
-            if rows.isEmpty {
-                Text("（なし）")
-                    .font(.system(size: 14, design: .monospaced))
-                    .foregroundStyle(Color(white: 0.6))
-            }
-            ForEach(Array(rows.enumerated()).dropFirst(start).prefix(visibleCount),
-                    id: \.offset) { index, row in
-                HStack(spacing: 8) {
-                    Text(index == selection ? ">" : " ")
-                        .font(.system(size: 15, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.white)
-                    Text(row.title)
-                        .font(.system(size: 15, design: .monospaced))
-                        .foregroundStyle(.white)
-                    Spacer()
-                    if let detail = row.detail {
-                        Text(detail)
-                            .font(.system(size: 13, design: .monospaced))
-                            .foregroundStyle(Color(white: 0.75))
-                    }
+    private func gridColumn(rows: [ReceiverState.ListRow], page: Int,
+                            column: Int) -> some View {
+        VStack(spacing: 0) {
+            ForEach(0..<4, id: \.self) { row in
+                let index = page * 8 + column * 4 + row
+                if index < rows.count {
+                    gridCell(title: rows[index].title,
+                             selected: index == receiverState.selectionIndex)
+                } else {
+                    Color.clear.frame(height: 31)
                 }
             }
         }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func gridCell(title: String, selected: Bool) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Spacer()
+                Text(title)
+                    .font(lcdValueFont(16))
+                    .foregroundStyle(selected ? .black : .white)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 4)
+            .frame(maxHeight: .infinity)
+            .background(selected ? Color.white : Color.clear)
+            if !selected {
+                dottedLine
+            }
+        }
+        .frame(height: 31)
+    }
+
+    /// 右側の1列の一覧（モード選択、セットモードの項目と値、
+    /// 確認など）。実機どおり値は右寄せ、行の下に点線、
+    /// 選択中の行は反転する。4行を超える場合はページに分ける。
+    private var singleColumnDisplay: some View {
+        let rows = receiverState.currentRows
+        let perPage = 4
+        let pages = max(1, (rows.count + perPage - 1) / perPage)
+        let page = min(receiverState.selectionIndex / perPage, pages - 1)
+        return VStack(alignment: .leading, spacing: 4) {
+            VStack(spacing: 0) {
+                if rows.isEmpty {
+                    HStack {
+                        Spacer()
+                        Text("（なし）")
+                            .font(lcdValueFont(14))
+                            .foregroundStyle(Color(white: 0.6))
+                    }
+                    .frame(height: 31)
+                }
+                ForEach(0..<perPage, id: \.self) { slot in
+                    let index = page * perPage + slot
+                    if index < rows.count {
+                        singleRow(row: rows[index],
+                                  selected: index == receiverState.selectionIndex)
+                    } else if !rows.isEmpty {
+                        Color.clear.frame(height: 31)
+                    }
+                }
+            }
+            .padding(.leading, 118)
+            if pages > 1 {
+                pageIndicator(page: page, pages: pages)
+            }
+        }
+    }
+
+    private func singleRow(row: ReceiverState.ListRow,
+                           selected: Bool) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Spacer()
+                Text(row.title)
+                    .font(lcdValueFont(16))
+                    .foregroundStyle(selected ? .black : .white)
+                    .lineLimit(1)
+                if let detail = row.detail {
+                    Text(detail)
+                        .font(lcdValueFont(13))
+                        .foregroundStyle(selected
+                            ? .black : Color(white: 0.7))
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 4)
+            .frame(maxHeight: .infinity)
+            .background(selected ? Color.white : Color.clear)
+            if !selected {
+                dottedLine
+            }
+        }
+        .frame(height: 31)
+    }
+
+    /// メモリー書込フォーム。実機どおり、左に項目名、右に値を
+    /// 右寄せで出し、値の下に点線を引く。選択中の行は値が
+    /// 反転する（値の無い行は行全体が反転する）。4行を超える
+    /// 場合はページに分ける。
+    private var formDisplay: some View {
+        let rows = receiverState.currentRows
+        let perPage = 4
+        let pages = max(1, (rows.count + perPage - 1) / perPage)
+        let page = min(receiverState.selectionIndex / perPage, pages - 1)
+        return VStack(alignment: .leading, spacing: 4) {
+            ForEach(0..<perPage, id: \.self) { slot in
+                let index = page * perPage + slot
+                if index < rows.count {
+                    formRow(row: rows[index],
+                            selected: index == receiverState.selectionIndex)
+                } else {
+                    Color.clear.frame(height: 31)
+                }
+            }
+            if pages > 1 {
+                pageIndicator(page: page, pages: pages)
+            }
+        }
+    }
+
+    private func formRow(row: ReceiverState.ListRow,
+                         selected: Bool) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(row.title)
+                    .font(lcdTextFont(15))
+                    .foregroundStyle(
+                        selected && row.detail == nil ? .black : .white)
+                    .lineLimit(1)
+                Spacer()
+                if let detail = row.detail {
+                    Text(detail)
+                        .font(lcdValueFont(16))
+                        .foregroundStyle(selected ? .black : .white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 4)
+                        .background(selected ? Color.white : Color.clear)
+                }
+            }
+            .padding(.horizontal, 2)
+            .frame(maxHeight: .infinity)
+            .background(
+                selected && row.detail == nil ? Color.white : Color.clear)
+            HStack(spacing: 0) {
+                Color.clear.frame(width: 140)
+                if !selected {
+                    dottedLine
+                }
+            }
+            .frame(height: 1)
+        }
+        .frame(height: 31)
     }
 
     private var sqlDisplay: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("SQL \(receiverState.sqlLevel)")
-                .font(.system(size: 22, weight: .semibold, design: .monospaced))
+                .font(lcdDigitFont(24))
                 .foregroundStyle(.white)
             HStack(spacing: 2) {
                 ForEach(0..<16, id: \.self) { index in
@@ -539,8 +827,8 @@ struct ReceiverView: View {
                         .frame(height: 12)
                 }
             }
-            Text("2/8キーで調整 / MONI: 戻る")
-                .font(.system(size: 11, design: .monospaced))
+            Text("ダイヤルボタン / 2・8キーで調整 / MONI: 戻る")
+                .font(lcdTextFont(11))
                 .foregroundStyle(Color(white: 0.7))
         }
     }
@@ -548,11 +836,11 @@ struct ReceiverView: View {
     private var mhzDisplay: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("1MHz ステップ")
-                .font(.system(size: 14, design: .monospaced))
+                .font(lcdTextFont(14))
                 .foregroundStyle(Color(white: 0.8))
             frequencyRow(hz: receiverState.vfoFrequencyHz)
-            Text("2/8キーで調整 / MONI: 確定")
-                .font(.system(size: 11, design: .monospaced))
+            Text("ダイヤルボタン / 2・8キーで調整 / MONI: 確定")
+                .font(lcdTextFont(11))
                 .foregroundStyle(Color(white: 0.7))
         }
     }
@@ -560,13 +848,13 @@ struct ReceiverView: View {
     private var numberDisplay: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("メモリー番号")
-                .font(.system(size: 14, design: .monospaced))
+                .font(lcdTextFont(14))
                 .foregroundStyle(Color(white: 0.8))
             Text(String(format: "%03d", receiverState.memoryForm?.number ?? 0))
-                .font(.system(size: 40, weight: .semibold, design: .monospaced))
+                .font(lcdDigitFont(40))
                 .foregroundStyle(.white)
-            Text("2/8キーで変更 / SET: 戻る")
-                .font(.system(size: 11, design: .monospaced))
+            Text("ダイヤルボタン / 2・8キーで変更 / SET: 戻る")
+                .font(lcdTextFont(11))
                 .foregroundStyle(Color(white: 0.7))
         }
     }
@@ -584,18 +872,9 @@ struct ReceiverView: View {
         case .memoryFormConfirm:
             return receiverState.memoryForm?.pending == .delete ? "削除" : "書込"
         case .setCategory, .setItems, .setValue: return "SETTING"
-        case .sqlAdjust: return "スケルチ"
+        case .sqlAdjust: return "SQL"
         case .mhzAdjust: return "MHz"
         case .quickRecallList: return "クイックリコール"
-        }
-    }
-
-    private var screenHint: String {
-        switch receiverState.screen {
-        case .setCategory, .setItems, .setValue:
-            return "SET: 進む / MONI: 戻る"
-        default:
-            return "MONI: 戻る"
         }
     }
 
@@ -673,8 +952,8 @@ struct ReceiverView: View {
 /// LCD の見出しラベル（MODE、STEP など）
 private extension Text {
     func lcdLabel() -> some View {
-        self.font(.system(size: 11, weight: .semibold, design: .monospaced))
-            .foregroundStyle(Color(white: 0.7))
+        self.font(.system(size: 11, weight: .semibold).monospacedDigit())
+            .foregroundStyle(Color(white: 0.85))
     }
 }
 
@@ -684,6 +963,16 @@ private struct DottedLine: Shape {
         var path = Path()
         path.move(to: CGPoint(x: rect.minX, y: rect.midY))
         path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        return path
+    }
+}
+
+/// 縦方向の1本線。点線の仕切りを描くために使う。
+private struct VerticalDottedLine: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
         return path
     }
 }
