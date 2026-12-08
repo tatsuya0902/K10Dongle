@@ -219,6 +219,11 @@ enum SessionStore {
             }
     }
 
+    /// セッションのフォルダ。
+    static func directoryURL(for sessionId: String) -> URL {
+        SessionRecorder.sessionsRoot.appendingPathComponent(sessionId, isDirectory: true)
+    }
+
     /// 書き出し用に、セッション内のファイルの一覧（名前順）を返す。
     static func fileURLs(for sessionId: String) -> [URL] {
         let dir = SessionRecorder.sessionsRoot.appendingPathComponent(sessionId, isDirectory: true)

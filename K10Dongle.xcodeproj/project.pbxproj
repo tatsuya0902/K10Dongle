@@ -19,6 +19,20 @@
 		5A1D0C6B8E2F4A7B9C0D1E04 /* StreamReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C6B8E2F4A7B9C0D1E03 /* StreamReceiver.swift */; };
 		5A1D0C6B8E2F4A7B9C0D1E06 /* StreamController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C6B8E2F4A7B9C0D1E05 /* StreamController.swift */; };
 		98B5F5E9BC938F291E6C85B9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4B05BA051ABBE5D707E90E58 /* Assets.xcassets */; };
+		1278ED3033599AEA3390377E /* T61Decoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45F148EFD83F733DBBFB4C93 /* T61Decoder.swift */; };
+		0444BDE945E5D97C5DD9F40E /* T61Audio.swift in Sources */ = {isa = PBXBuildFile; fileRef = B37BB777340256A6918834DC /* T61Audio.swift */; };
+		FEC5013338EA683CEAA64F61 /* McelpFixed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F54E8198E07B9DE95207FE6 /* McelpFixed.swift */; };
+		D9E64DA23D10366AC70D6028 /* McelpBitstream.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAC685CEAA33B90B96E5C236 /* McelpBitstream.swift */; };
+		3C2AA18BEA83002D019E5213 /* McelpTableSet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87FB31B0D4A8A001E0469071 /* McelpTableSet.swift */; };
+		7A9E1E155F1479E06DD2B07E /* McelpSynth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D5DA3F4B616FD8BC984C93C /* McelpSynth.swift */; };
+		D8EE8FA3F1AC6D1A30F31B36 /* McelpCodebook.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C0918F931376D2596E2024D /* McelpCodebook.swift */; };
+		0DF8D7EF9D6DF9C12C970F99 /* McelpExcitation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15AFE97368A35914B1480D6C /* McelpExcitation.swift */; };
+		C683918B42118C96BAD7BB64 /* McelpPitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C8DF5FC467542BB9BFE1ACB /* McelpPitch.swift */; };
+		F93D6C92A0FE29107397E2FB /* McelpGain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F4BAA2C8741A2FF0A15C989 /* McelpGain.swift */; };
+		BBBDBD7B6165660313BA69CE /* McelpLsp.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE9DEC12938639C4708AC3A7 /* McelpLsp.swift */; };
+		240A6F019B9AE9AAC50EBFAA /* McelpLtp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 521F803F8C6E5D8EAA1C6E94 /* McelpLtp.swift */; };
+		BE6AF5529A676FA0A530D1C9 /* McelpPostfilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6BE1AC70CFFFD720C5FB80E /* McelpPostfilter.swift */; };
+		22B0D292C1348DF5F4B9D621 /* McelpDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5421A0A2BE8C39D0C139D1FF /* McelpDecoder.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -36,6 +50,20 @@
 		5A1D0C6B8E2F4A7B9C0D1E05 /* StreamController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamController.swift; sourceTree = "<group>"; };
 		4B05BA051ABBE5D707E90E58 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		0A7B65F3D61EA26CC8672638 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		45F148EFD83F733DBBFB4C93 /* T61Decoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T61Decoder.swift; sourceTree = "<group>"; };
+		B37BB777340256A6918834DC /* T61Audio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T61Audio.swift; sourceTree = "<group>"; };
+		1F54E8198E07B9DE95207FE6 /* McelpFixed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McelpFixed.swift; sourceTree = "<group>"; };
+		CAC685CEAA33B90B96E5C236 /* McelpBitstream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McelpBitstream.swift; sourceTree = "<group>"; };
+		87FB31B0D4A8A001E0469071 /* McelpTableSet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McelpTableSet.swift; sourceTree = "<group>"; };
+		6D5DA3F4B616FD8BC984C93C /* McelpSynth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McelpSynth.swift; sourceTree = "<group>"; };
+		9C0918F931376D2596E2024D /* McelpCodebook.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McelpCodebook.swift; sourceTree = "<group>"; };
+		15AFE97368A35914B1480D6C /* McelpExcitation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McelpExcitation.swift; sourceTree = "<group>"; };
+		9C8DF5FC467542BB9BFE1ACB /* McelpPitch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McelpPitch.swift; sourceTree = "<group>"; };
+		8F4BAA2C8741A2FF0A15C989 /* McelpGain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McelpGain.swift; sourceTree = "<group>"; };
+		DE9DEC12938639C4708AC3A7 /* McelpLsp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McelpLsp.swift; sourceTree = "<group>"; };
+		521F803F8C6E5D8EAA1C6E94 /* McelpLtp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McelpLtp.swift; sourceTree = "<group>"; };
+		A6BE1AC70CFFFD720C5FB80E /* McelpPostfilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McelpPostfilter.swift; sourceTree = "<group>"; };
+		5421A0A2BE8C39D0C139D1FF /* McelpDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McelpDecoder.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -71,6 +99,20 @@
 				5A1D0C6B8E2F4A7B9C0D1E01 /* DongleProtocol.swift */,
 				5A1D0C6B8E2F4A7B9C0D1E03 /* StreamReceiver.swift */,
 				5A1D0C6B8E2F4A7B9C0D1E05 /* StreamController.swift */,
+				45F148EFD83F733DBBFB4C93 /* T61Decoder.swift */,
+				B37BB777340256A6918834DC /* T61Audio.swift */,
+				1F54E8198E07B9DE95207FE6 /* McelpFixed.swift */,
+				CAC685CEAA33B90B96E5C236 /* McelpBitstream.swift */,
+				87FB31B0D4A8A001E0469071 /* McelpTableSet.swift */,
+				6D5DA3F4B616FD8BC984C93C /* McelpSynth.swift */,
+				9C0918F931376D2596E2024D /* McelpCodebook.swift */,
+				15AFE97368A35914B1480D6C /* McelpExcitation.swift */,
+				9C8DF5FC467542BB9BFE1ACB /* McelpPitch.swift */,
+				8F4BAA2C8741A2FF0A15C989 /* McelpGain.swift */,
+				DE9DEC12938639C4708AC3A7 /* McelpLsp.swift */,
+				521F803F8C6E5D8EAA1C6E94 /* McelpLtp.swift */,
+				A6BE1AC70CFFFD720C5FB80E /* McelpPostfilter.swift */,
+				5421A0A2BE8C39D0C139D1FF /* McelpDecoder.swift */,
 				4B05BA051ABBE5D707E90E58 /* Assets.xcassets */,
 				0A7B65F3D61EA26CC8672638 /* Info.plist */,
 			);
@@ -166,6 +208,20 @@
 				5A1D0C6B8E2F4A7B9C0D1E02 /* DongleProtocol.swift in Sources */,
 				5A1D0C6B8E2F4A7B9C0D1E04 /* StreamReceiver.swift in Sources */,
 				5A1D0C6B8E2F4A7B9C0D1E06 /* StreamController.swift in Sources */,
+				1278ED3033599AEA3390377E /* T61Decoder.swift in Sources */,
+				0444BDE945E5D97C5DD9F40E /* T61Audio.swift in Sources */,
+				FEC5013338EA683CEAA64F61 /* McelpFixed.swift in Sources */,
+				D9E64DA23D10366AC70D6028 /* McelpBitstream.swift in Sources */,
+				3C2AA18BEA83002D019E5213 /* McelpTableSet.swift in Sources */,
+				7A9E1E155F1479E06DD2B07E /* McelpSynth.swift in Sources */,
+				D8EE8FA3F1AC6D1A30F31B36 /* McelpCodebook.swift in Sources */,
+				0DF8D7EF9D6DF9C12C970F99 /* McelpExcitation.swift in Sources */,
+				C683918B42118C96BAD7BB64 /* McelpPitch.swift in Sources */,
+				F93D6C92A0FE29107397E2FB /* McelpGain.swift in Sources */,
+				BBBDBD7B6165660313BA69CE /* McelpLsp.swift in Sources */,
+				240A6F019B9AE9AAC50EBFAA /* McelpLtp.swift in Sources */,
+				BE6AF5529A676FA0A530D1C9 /* McelpPostfilter.swift in Sources */,
+				22B0D292C1348DF5F4B9D621 /* McelpDecoder.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

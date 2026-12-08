@@ -15,6 +15,7 @@ struct SessionListView: View {
     @State private var importingPack = false
     @State private var exportTarget: SessionInfo?
     @State private var dongleModeReleased = false
+    @StateObject private var player = AudioPlayer()
 
     var body: some View {
         NavigationStack {
@@ -26,27 +27,30 @@ struct SessionListView: View {
                         description: Text("保存を開始すると、ここに日時とサイズが出ます。"))
                 } else {
                     List(sessions) { session in
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(session.id)
-                                    .font(.headline.monospaced())
-                                HStack(spacing: 8) {
-                                    if !session.modeName.isEmpty {
-                                        Text(session.modeName)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(session.id)
+                                        .font(.headline.monospaced())
+                                    HStack(spacing: 8) {
+                                        if !session.modeName.isEmpty {
+                                            Text(session.modeName)
+                                        }
+                                        Text(session.sizeText)
                                     }
-                                    Text(session.sizeText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 }
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                Spacer()
+                                Button {
+                                    exportTarget = session
+                                } label: {
+                                    Image(systemName: "square.and.arrow.up")
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("書き出し")
                             }
-                            Spacer()
-                            Button {
-                                exportTarget = session
-                            } label: {
-                                Image(systemName: "square.and.arrow.up")
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("書き出し")
+                            DecodeControls(session: session, player: player)
                         }
                         .padding(.vertical, 4)
                     }
@@ -109,6 +113,97 @@ struct SessionListView: View {
                 items: SessionStore.fileURLs(for: session.id).map { $0 as Any })
         }
         .onAppear { sessions = SessionStore.list() }
+    }
+}
+
+/// セッションの復号と再生の操作。
+/// 方式データに復号用の値が入っているときだけ復号ボタンを出す。
+/// 復号すると decoded.wav と decoded.json がセッションに増え、
+/// 書き出しにも一緒に出る。
+private struct DecodeControls: View {
+    let session: SessionInfo
+    @ObservedObject var player: AudioPlayer
+    @EnvironmentObject private var packStore: ParameterPackStore
+    @State private var stats: T61Decoder.Stats?
+    @State private var hasWav = false
+    @State private var decoding = false
+    @State private var failed = false
+
+    private var dir: URL { SessionStore.directoryURL(for: session.id) }
+    private var wavURL: URL { T61SessionDecoder.decodedWavURL(dir) }
+    private var canDecode: Bool {
+        guard let pack = packStore.currentPack else { return false }
+        return pack.t61 != nil && pack.mcelp != nil
+    }
+    private var isPlayingThis: Bool {
+        player.playingURL == wavURL && player.isPlaying
+    }
+
+    var body: some View {
+        Group {
+            if canDecode || hasWav {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 12) {
+                        if canDecode {
+                            Button(hasWav ? "再復号" : "復号") { decode() }
+                                .disabled(decoding)
+                        }
+                        if hasWav {
+                            Button {
+                                player.toggle(url: wavURL)
+                            } label: {
+                                Label(isPlayingThis ? "停止" : "再生",
+                                      systemImage: isPlayingThis ? "stop.fill" : "play.fill")
+                            }
+                        }
+                        if decoding {
+                            ProgressView()
+                        }
+                    }
+                    .font(.subheadline)
+                    .buttonStyle(.borderless)
+                    if let stats {
+                        Text("復号: フレーム \(stats.frames) / ブロック \(stats.blocks) / 検査一致 \(stats.hashOK)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if hasWav {
+                        Text("復号済み")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if failed {
+                        Text("復号できませんでした")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+        }
+        .onAppear { refresh() }
+    }
+
+    private func refresh() {
+        hasWav = T61SessionDecoder.hasDecoded(dir)
+        stats = T61SessionDecoder.loadStats(dir)
+    }
+
+    private func decode() {
+        guard let pack = packStore.currentPack, !decoding else { return }
+        decoding = true
+        failed = false
+        let dir = dir
+        Task.detached(priority: .userInitiated) {
+            let outcome = T61SessionDecoder.decodeSession(dir: dir, pack: pack)
+            await MainActor.run {
+                decoding = false
+                if let outcome {
+                    stats = outcome.stats
+                    hasWav = true
+                } else {
+                    failed = true
+                }
+            }
+        }
     }
 }
 

@@ -22,6 +22,89 @@ struct ParameterPack: Codable, Equatable {
     var symbolRateHz: Int
     /// 備考（サンプルパックではダミーであることを明記する）
     var note: String?
+    /// T61 復号用の値一式（形式バージョン2で追加。無い方式では nil）
+    var t61: T61Parameters?
+    /// M-CELP 復号用の表一式（形式バージョン2で追加。無い方式では nil）
+    var mcelp: McelpTables?
+}
+
+/// 消防 T61（STD-T61、形式B）の復号に要る値一式。
+///
+/// 置換表やマスクなどの芯の値はアプリのビルドには入れず、
+/// この形で方式データから読み込む。
+struct T61Parameters: Codable, Equatable {
+    /// 同期語B（dibit の並び）
+    var syncPatternB: [Int]
+    /// 同期語の許容不一致数
+    var syncMaxMismatch: Int
+    /// フレーム内での同期語の開始位置（dibit 単位）
+    var syncOffsetInFrame: Int
+    /// 1フレームのシンボル数
+    var frameSymbols: Int
+    /// コセットオフセット（256 bit、0/1 の並び）
+    var cosetBits: [Int]
+    /// ビット置換表（256 要素）
+    var permuteT1: [Int]
+    /// dibit 置換表（101 要素、XOR する値）
+    var dibitSubT2: [Int]
+    /// 無防備部にかける固定マスク（7 バイト）
+    var unprotectedMask: [Int]
+    /// 139 bit ペイロードへの選択表（139 要素）
+    var select139: [Int]
+    /// 畳み込み符号の生成多項式1
+    var generator1: Int
+    /// 畳み込み符号の生成多項式2
+    var generator2: Int
+    /// 音声ハッシュ（CRC-9）の多項式
+    var crc9Poly: Int
+    /// パッキング後の18バイトへかける定数 XOR マスク（16進文字列）
+    var packMaskHex: String
+}
+
+/// M-CELP 復号に要る表一式。
+///
+/// コードブック等の表はアプリのビルドには入れず、この形で
+/// 方式データから読み込む。並びと長さは公開クレート mcelp の
+/// テーブル定義に合わせる。
+struct McelpTables: Codable, Equatable {
+    var lsfMean: [Int]
+    var lsfCb1: [Int]
+    var lsfCb2: [Int]
+    var lsfMaPred: [Int]
+    var lsfMaGain: [Int]
+    var lsfMaGainInv: [Int]
+    var cos: [Int]
+    var cosSlope: [Int]
+    var acos: [Int]
+    var lspMean: [Int]
+    var pfLsfBias: [Int]
+    var pfLsfWeight1: [Int]
+    var pfLsfWeight2: [Int]
+    var gainCb1: [Int]
+    var gainCb2: [Int]
+    var gainPred: [Int]
+    var log2: [Int]
+    var pow2: [Int]
+    var fcbPulses: [Int]
+    var fcbRadix: [Int]
+    var fcbRadixInv: [Int]
+    var fcbPositions: [Int]
+    var fcbClassBase: [Int]
+    var fcbIndexLimit: [Int]
+    var fcbShapeSel: [Int]
+    var fcbShapes: [Int]
+    var fcbAltA: [Int]
+    var fcbAltB: [Int]
+    var outFir: [Int]
+    var outIir: [Int]
+    var pitchInterp: [Int]
+    var searchFilter: [Int]
+    var refineFilter: [Int]
+
+    /// 表を Int16 の配列として取り出す（範囲外は切り詰める）。
+    func i16s(_ keyPath: KeyPath<McelpTables, [Int]>) -> [Int16] {
+        self[keyPath: keyPath].map { Int16(truncatingIfNeeded: $0) }
+    }
 }
 
 /// 読み込んだパックの保持と、ファイル取り込みを担う。
@@ -41,7 +124,7 @@ final class ParameterPackStore: ObservableObject {
             defer { if accessing { url.stopAccessingSecurityScopedResource() } }
             let data = try Data(contentsOf: url)
             let pack = try JSONDecoder().decode(ParameterPack.self, from: data)
-            guard pack.packFormatVersion == 1 else {
+            guard pack.packFormatVersion == 1 || pack.packFormatVersion == 2 else {
                 lastError = "未対応の方式データ形式です（バージョン: \(pack.packFormatVersion)）"
                 return
             }
