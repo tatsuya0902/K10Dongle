@@ -174,7 +174,7 @@ struct DeviceFont {
         /// メニュー用。日本語フォントに字形があればそれで描く
         /// (ASCII と半角カナの1バイト文字も日本語フォント側に
         /// 含まれる)。無い ASCII は見出し用フォントで補う。
-        /// どちらも高さ 16。
+        /// 高さは2つのフォントのうち大きい方 (textHeight)。
         case menu
     }
 
@@ -227,13 +227,68 @@ struct DeviceFont {
     }
 
     /// 文字列の高さ (ピクセル)。
+    /// メニュー用は、日本語フォントと見出し用フォントの
+    /// どちらで描く文字も欠けないよう、2つのセルのうち
+    /// 大きい方を返す。見出し用フォントの高さだけを見ると、
+    /// 日本語フォント側のセルが高いデータで字形の上下が
+    /// 描画枠からはみ出して切れる。
     func textHeight(kind: Kind) -> Int {
         switch kind {
         case .label: return label.cellHeight
         case .huge: return huge.cellHeight
         case .small: return small.cellHeight
-        case .menu: return label.cellHeight
+        case .menu:
+            return max(label.cellHeight, japanese?.cellHeight ?? 0)
         }
+    }
+
+    /// その文字をその種類で描けるか。
+    func hasGlyph(for ch: Character, kind: Kind) -> Bool {
+        glyph(for: ch, kind: kind) != nil
+    }
+
+    /// 字形が無い文字に使う送り (ピクセル)。幅の測定と、
+    /// 字形が無い文字を標準フォントで出すときの場所取りに使う。
+    func missingAdvance(kind: Kind) -> Int {
+        glyph(for: "?", kind: kind)?.advance ?? 12
+    }
+
+    /// 表示幅 (ピクセル)。textWidth と違い、字形が無い文字が
+    /// あっても 0 にせず、その文字は missingAdvance で数える。
+    /// 描画側 (字形が無い文字だけ標準フォントで出す) の
+    /// 場所取りと一致する。
+    func displayWidth(_ text: String, kind: Kind) -> Int {
+        var total = 0
+        var lastAdvance = 0
+        var lastWidth = 0
+        for ch in text {
+            if let entry = glyph(for: ch, kind: kind) {
+                total += entry.advance
+                lastAdvance = entry.advance
+                lastWidth = entry.glyph.width
+            } else {
+                let adv = missingAdvance(kind: kind)
+                total += adv
+                lastAdvance = adv
+                lastWidth = adv
+            }
+        }
+        return total - lastAdvance + lastWidth
+    }
+
+    /// 幅に収まる形に詰めた文字列。収まらない場合は、実機
+    /// フォントの幅で測って末尾から切り、「…」を付ける
+    /// (その種類で「…」の字形が無い場合は付けずに切る)。
+    /// 標準フォントに落とす代わりに使う。
+    func fittedText(_ text: String, kind: Kind, maxWidthPx: Int) -> String {
+        if displayWidth(text, kind: kind) <= maxWidthPx { return text }
+        let ellipsis = hasGlyph(for: "…", kind: kind) ? "…" : ""
+        var prefix = text
+        while !prefix.isEmpty,
+              displayWidth(prefix + ellipsis, kind: kind) > maxWidthPx {
+            prefix.removeLast()
+        }
+        return prefix + ellipsis
     }
 }
 

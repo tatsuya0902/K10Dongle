@@ -338,18 +338,26 @@ struct ReceiverView: View {
         .system(size: size * u, weight: weight)
     }
 
-    /// 実機フォントで描ける文字列はビットマップで描き、字形が
-    /// 無い・幅に収まらない場合は従来の Text に落とす。
+    /// 表示部の文字列を描く共通の入口。フォントデータがある
+    /// 場合は実機フォントで描く。幅に収まらない文字列も
+    /// 標準フォントには落とさず、実機フォントの幅で測って
+    /// 末尾を切り「…」を付けて描く (fittedText)。字形が
+    /// 無い文字だけが標準フォントになる (MixedBitmapText)。
+    /// 要素ごとに描き方が割れて、行の中でフォントが混ざる
+    /// ことがないようにするための形。フォントデータが無い
+    /// 場合は従来どおり標準フォントで全部描く。
     /// 一覧のセルなど、大きさと色の扱いが共通の場所で使う。
     @ViewBuilder
     private func lcdBitmapOrText(_ text: String, kind: DeviceFont.Kind,
                                  u: CGFloat, color: Color,
                                  maxWidthPx: Int,
                                  fallbackFont: Font) -> some View {
-        if let font = fontStore.font, font.canRender(text, kind: kind),
-           font.textWidth(text, kind: kind) <= maxWidthPx {
-            BitmapText(text: text, kind: kind, font: font,
-                       u: u, color: color)
+        if let font = fontStore.font {
+            MixedBitmapText(
+                text: font.fittedText(text, kind: kind,
+                                      maxWidthPx: maxWidthPx),
+                kind: kind, font: font, u: u, color: color,
+                fallbackFont: fallbackFont)
         } else {
             Text(text)
                 .font(fallbackFont)
@@ -427,15 +435,9 @@ struct ReceiverView: View {
         }
         placed(u: u, x: 16, y: 9, w: 250, h: 31, alignment: .leading) {
             HStack(spacing: 8 * u) {
-                if let font = fontStore.font,
-                   font.canRender(title, kind: .menu) {
-                    BitmapText(text: title, kind: .menu, font: font, u: u)
-                } else {
-                    Text(title)
-                        .font(lcdTitleFont(u: u))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                }
+                lcdBitmapOrText(title, kind: .menu, u: u, color: .white,
+                                maxWidthPx: 250,
+                                fallbackFont: lcdTitleFont(u: u))
                 if receiverState.funcActive {
                     Text("FUNC")
                         .font(lcdSmallFont(u: u, size: 13, weight: .bold))
@@ -591,16 +593,13 @@ struct ReceiverView: View {
         var budget = 170
         if let font = fontStore.font {
             var reserve = 0
-            if receiverState.offsetStepOn,
-               font.canRender("OFFSET STEP", kind: .label) {
-                reserve += 8 + font.textWidth("OFFSET STEP", kind: .label)
+            if receiverState.offsetStepOn {
+                reserve += 8 + font.displayWidth("OFFSET STEP", kind: .label)
             }
             if receiverState.operatingMode == .memory,
                let number = receiverState.currentChannelNumber {
                 let text = String(format: "%03d", number)
-                if font.canRender(text, kind: .label) {
-                    reserve += 8 + font.textWidth(text, kind: .label)
-                }
+                reserve += 8 + font.displayWidth(text, kind: .label)
             }
             budget = min(budget, 298 - reserve)
         }
@@ -621,14 +620,16 @@ struct ReceiverView: View {
         // ネーム行の帯（y 66〜93）
         if entering {
             placed(u: u, x: 11, y: 66, w: 298.5, h: 28, alignment: .leading) {
-                Text(receiverState.entryInvalid
-                     ? "受信できない周波数です"
-                     : "SET: 確定 / MONI: 取り消し")
-                    .font(lcdSmallFont(u: u, size: fHint))
-                    .foregroundStyle(receiverState.entryInvalid
+                lcdBitmapOrText(
+                    receiverState.entryInvalid
+                        ? "受信できない周波数です"
+                        : "SET: 確定 / MONI: 取り消し",
+                    kind: .menu, u: u,
+                    color: receiverState.entryInvalid
                         ? Color(red: 1.0, green: 0.45, blue: 0.45)
-                        : Color(white: 0.8))
-                    .lineLimit(1)
+                        : Color(white: 0.8),
+                    maxWidthPx: 298,
+                    fallbackFont: lcdSmallFont(u: u, size: fHint))
             }
         } else {
             placed(u: u, x: 11, y: 66, w: 298.5, h: 28, alignment: .leading) {
@@ -748,19 +749,25 @@ struct ReceiverView: View {
             }
         } else {
             let parts = statusParts
+            // 状態表示は枠のセル (72px) より幅が広い文字列が
+            // ある (トリガー待機など)。置き枠ははみ出しを
+            // 許す形 (leading で左から出す) なので、上限は
+            // 枠の右端までの 213 にして切り詰めは起こさない。
             placed(u: u, x: 96, y: 192, w: 72, h: 17, alignment: .leading) {
-                Text(parts.main ?? parts.sub ?? " ")
-                    .font(lcdSmallFont(u: u, size: fFrame))
-                    .foregroundStyle(Color(white: 0.9))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                lcdBitmapOrText(parts.main ?? parts.sub ?? " ",
+                                kind: .menu, u: u,
+                                color: Color(white: 0.9),
+                                maxWidthPx: 213,
+                                fallbackFont: lcdSmallFont(
+                                    u: u, size: fFrame))
             }
             placed(u: u, x: 96, y: 214, w: 72, h: 17, alignment: .leading) {
-                Text(parts.main != nil ? (parts.sub ?? " ") : " ")
-                    .font(lcdSmallFont(u: u, size: fFrame))
-                    .foregroundStyle(Color(white: 0.9))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                lcdBitmapOrText(parts.main != nil ? (parts.sub ?? " ") : " ",
+                                kind: .menu, u: u,
+                                color: Color(white: 0.9),
+                                maxWidthPx: 213,
+                                fallbackFont: lcdSmallFont(
+                                    u: u, size: fFrame))
             }
             if streamReceiver.framesReceived > 0 {
                 placed(u: u, x: 180, y: 192, w: 129.5, h: 17,
@@ -794,17 +801,16 @@ struct ReceiverView: View {
             || receiverState.screen == .setItems
     }
 
-    /// 一覧の題に使える幅（ピクセル）。詳細をビットマップで
-    /// 描く場合は、その表示幅と題との間隔（6）を行の上限
-    /// （置き枠 143 − 右の余白 2 = 141）から引いた残りにする。
-    /// 詳細が無い・ビットマップで描けない場合は従来の上限
-    /// （139）。題と詳細を別々に上限と照らすだけでは、並べた
-    /// 合計が行の幅を超え、右寄せのため超えた分が左へ
-    /// はみ出して題の先頭が切れる（実機で確認）。
+    /// 一覧の題に使える幅（ピクセル）。詳細の表示幅と題との
+    /// 間隔（6）を行の上限（置き枠 143 − 右の余白 2 = 141）
+    /// から引いた残りにする。詳細が無い場合と、フォント
+    /// データが無い場合は従来の上限（139）。題と詳細を
+    /// 別々に上限と照らすだけでは、並べた合計が行の幅を
+    /// 超え、右寄せのため超えた分が左へはみ出して題の
+    /// 先頭が切れる（実機で確認）。
     private func listTitleMaxPx(detail: String?) -> Int {
-        guard let detail, let font = fontStore.font,
-              font.canRender(detail, kind: .menu) else { return 139 }
-        return min(139, 141 - 6 - font.textWidth(detail, kind: .menu))
+        guard let detail, let font = fontStore.font else { return 139 }
+        return min(139, 141 - 6 - font.displayWidth(detail, kind: .menu))
     }
 
     /// 一覧の1セル（実測: 帯の高さ23、行の間隔32、選択行は
@@ -986,17 +992,24 @@ struct ReceiverView: View {
     /// ラベルは箱の右）。
     @ViewBuilder
     private func guideBar(u: CGFloat) -> some View {
+        // ラベルの幅の上限は、置き枠の幅ではなく隣の要素までの
+        // 空きで決める (決定は次の箱まで 49、戻る等は 68、
+        // 選択は画面の右端まで 48)。置き枠の幅 (44/67/37) を
+        // 上限にすると、「選択」(40px) のように枠より少し
+        // だけ広いラベルが収まらずに切り詰められてしまう。
         guideItem(u: u, x: 19, boxTop: "SET", boxBottom: "⏎",
-                  labelX: 66, label: "決定", labelW: 44)
+                  labelX: 66, label: "決定", labelW: 44, labelMaxPx: 49)
         guideItem(u: u, x: 115, boxTop: "MONI", boxBottom: "SQL",
-                  labelX: 157, label: guideBackLabel, labelW: 67)
+                  labelX: 157, label: guideBackLabel, labelW: 67,
+                  labelMaxPx: 68)
         guideItem(u: u, x: 225, boxTop: "DIAL", boxBottom: nil,
-                  labelX: 272, label: "選択", labelW: 37)
+                  labelX: 272, label: "選択", labelW: 37, labelMaxPx: 48)
     }
 
     private func guideItem(u: CGFloat, x: CGFloat, boxTop: String,
                            boxBottom: String?, labelX: CGFloat,
-                           label: String, labelW: CGFloat) -> some View {
+                           label: String, labelW: CGFloat,
+                           labelMaxPx: Int) -> some View {
         Group {
             placed(u: u, x: x, y: 199, w: 36, h: 33) {
                 RoundedRectangle(cornerRadius: 4 * u).fill(Color.white)
@@ -1019,7 +1032,7 @@ struct ReceiverView: View {
             placed(u: u, x: labelX, y: 199, w: labelW, h: 33,
                    alignment: .leading) {
                 lcdBitmapOrText(label, kind: .menu, u: u, color: .white,
-                                maxWidthPx: Int(labelW),
+                                maxWidthPx: labelMaxPx,
                                 fallbackFont: lcdSmallFont(
                                     u: u, size: fGuide))
             }
