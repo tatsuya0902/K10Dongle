@@ -100,7 +100,7 @@ struct ReceiverView: View {
 
     private func execute(_ action: PanelAction) {
         switch action {
-        case .openRecordings:
+        case .openRecording:
             showingRecordings = true
         case .importPack:
             importingPack = true
@@ -155,6 +155,13 @@ struct ReceiverView: View {
                 && recorder.currentRecordKind == "manual",
             packName: packStore.currentPack?.displayName,
             recordingsCount: SessionStore.list().count)
+        receiverState.recordings = SessionStore.list().map { session in
+            ReceiverState.RecordingRow(
+                id: session.id,
+                title: session.id,
+                detail: session.modeName.isEmpty
+                    ? session.sizeText : session.modeName)
+        }
     }
 
     // MARK: - 下の操作子（ダイヤルボタン、MONI、FUNC）
@@ -601,15 +608,18 @@ struct ReceiverView: View {
 
     private var isGridScreen: Bool {
         switch receiverState.screen {
-        case .stepSelect, .setCategory, .modeDetail:
+        case .stepSelect, .setCategory, .modeDetail, .recordingsList:
             return true
         default:
             return false
         }
     }
 
+    /// フォーム形式（ラベル左・値右）の画面。実機のセットモードの
+    /// 項目一覧がこの形（ディスプレイ分類の項目画面で実測）。
     private var isFormScreen: Bool {
         receiverState.screen == .memoryForm
+            || receiverState.screen == .setItems
     }
 
     /// 一覧の1セル（実測: 帯の高さ23、行の間隔32、選択行は
@@ -840,8 +850,8 @@ struct ReceiverView: View {
     /// 「戻る」、値の選択画面では実機どおり「キャンセル」。
     private var guideBackLabel: String {
         switch receiverState.screen {
-        case .setCategory, .memoryForm, .sqlAdjust, .mhzAdjust,
-             .memoryFormNumber:
+        case .setCategory, .setItems, .memoryForm, .sqlAdjust,
+             .mhzAdjust, .memoryFormNumber:
             return "戻る"
         default:
             return "キャンセル"
@@ -969,6 +979,7 @@ struct ReceiverView: View {
         case .memoryFormConfirm:
             return receiverState.memoryForm?.pending == .delete ? "削除" : "書込"
         case .setCategory, .setItems, .setValue: return "SETTING"
+        case .recordingsList: return "録音データ"
         case .sqlAdjust: return "SQL"
         case .mhzAdjust: return "MHz"
         case .quickRecallList: return "クイックリコール"

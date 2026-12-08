@@ -24,7 +24,8 @@ struct QuickRecall: Codable, Equatable {
 /// ReceiverState は通信や保存を持たないので、依頼だけを積み、
 /// ReceiverView が環境オブジェクトで実行する。
 enum PanelAction: Equatable {
-    case openRecordings
+    /// 録音データの一覧で選んだデータを、操作用のシートで開く
+    case openRecording(String)
     case importPack
     case toggleConnection
     case toggleStreaming
@@ -73,6 +74,7 @@ final class ReceiverState: ObservableObject {
         case setCategory
         case setItems
         case setValue
+        case recordingsList
         case sqlAdjust
         case mhzAdjust
         case quickRecallList
@@ -383,8 +385,13 @@ final class ReceiverState: ObservableObject {
                 ListRow(title: $0.title, detail: $0.detail)
             }
         case .setValue:
-            return [ListRow(title: "OFF", detail: recordingEnabled ? nil : "●"),
-                    ListRow(title: "ON", detail: recordingEnabled ? "●" : nil)]
+            // 実機の値の選択画面には現在の値の印は無く、開いた
+            // ときの選択位置が現在の値を示す。
+            return [ListRow(title: "OFF"), ListRow(title: "ON")]
+        case .recordingsList:
+            return recordings.map {
+                ListRow(title: $0.title, detail: $0.detail)
+            }
         case .quickRecallList:
             return quickRecalls.keys.sorted().map { digit in
                 let recall = quickRecalls[digit]!
@@ -417,6 +424,8 @@ final class ReceiverState: ObservableObject {
         case .setItems:
             openScreen(.setCategory, selection: setCategoryIndex)
         case .setValue:
+            openScreen(.setItems)
+        case .recordingsList:
             openScreen(.setItems)
         case .sqlAdjust:
             openScreen(sqlReturnToSetItems ? .setItems : .receive)
@@ -482,6 +491,10 @@ final class ReceiverState: ObservableObject {
         case .setValue:
             recordingEnabled = (selectionIndex == 1)
             openScreen(.setItems)
+        case .recordingsList:
+            // 選んだデータは操作用のシートで開く。一覧の画面は
+            // 残し、シートを閉じたら一覧に戻る。
+            pendingAction = .openRecording(recordings[selectionIndex].id)
         case .quickRecallList:
             let digits = quickRecalls.keys.sorted()
             applyQuickRecall(digits[selectionIndex])
@@ -580,6 +593,14 @@ final class ReceiverState: ObservableObject {
     private var setCategoryIndex = 0
     /// ReceiverView が渡す現在状態（項目の詳細表示に使う）
     @Published var settingsContext = PanelSettingsContext()
+    /// 録音データの一覧（1件分）。ReceiverView が保存先から
+    /// 写して渡す。
+    struct RecordingRow: Equatable {
+        var id: String
+        var title: String
+        var detail: String?
+    }
+    @Published var recordings: [RecordingRow] = []
     /// 外部への依頼（ReceiverView が実行する）
     @Published private(set) var pendingAction: PanelAction?
     /// 実行結果など、状態行へ一時的に出す文言
@@ -596,6 +617,7 @@ final class ReceiverState: ObservableObject {
             case panel(PanelAction)
             case sql
             case modeSelect
+            case recordings
         }
     }
 
@@ -615,7 +637,7 @@ final class ReceiverState: ObservableObject {
                              action: .sql),
                 SettingsItem(title: "録音データ",
                              detail: "\(context.recordingsCount) 件",
-                             action: .panel(.openRecordings)),
+                             action: .recordings),
             ]
         case "接続":
             return [
@@ -668,11 +690,13 @@ final class ReceiverState: ObservableObject {
             // 方式データが無くてもジャンル選択は出す（MODE
             // キーと同じ扱い）。
             openScreen(.modeGenre)
+        case .recordings:
+            openScreen(.recordingsList)
         case .panel(let action):
             pendingAction = action
-            if action == .openRecordings || action == .importPack {
-                // 一覧やファイル選択はシートで開くので、
-                // セットモードは抜けてから実行させる。
+            if action == .importPack {
+                // ファイル選択はシートで開くので、セットモードは
+                // 抜けてから実行させる。
                 openScreen(.receive)
             }
         }
