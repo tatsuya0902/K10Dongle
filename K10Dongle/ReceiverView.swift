@@ -337,7 +337,18 @@ struct ReceiverView: View {
                     listCanvas(u: u)
                 }
             }
-            .frame(width: geo.size.width, height: geo.size.height)
+            // そろえは必ず左上にする。子はすべて placed()
+            // (frame + offset) で置かれ、offset はレイアウト上の
+            // 大きさに効かないため、ZStack の自然な大きさは
+            // 一番大きい子 (基本表示で 303.5x51) までしかない。
+            // frame の既定の中央そろえだと、その小さいスタックが
+            // 320x240 の中央に置かれて全要素が下へずれる
+            // (基本表示で (240-51)/2 = 94.5、一覧画面で
+            // (240-33)/2 = 103.5)。左上そろえにすると原点が
+            // 枠の左上に固定され、placed の座標がそのまま
+            // 実測座標になる。
+            .frame(width: geo.size.width, height: geo.size.height,
+                   alignment: .topLeading)
         }
         .aspectRatio(4.0 / 3.0, contentMode: .fit)
         .background(
