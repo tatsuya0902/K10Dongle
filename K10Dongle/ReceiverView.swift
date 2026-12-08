@@ -194,7 +194,7 @@ struct ReceiverView: View {
             packStore.importPack(from: url)
             if let error = packStore.lastError {
                 receiverState.setNotice(error)
-            } else if let pack = packStore.currentPack {
+            } else if let pack = packStore.lastImportedPack {
                 receiverState.setNotice(
                     "方式データを読み込みました: \(pack.displayName)")
             }
@@ -218,7 +218,9 @@ struct ReceiverView: View {
                 || streamController.wantsStreaming,
             manualRecording: recorder.isRecording
                 && recorder.currentRecordKind == "manual",
-            packName: packStore.currentPack?.displayName,
+            packName: packStore.packs.isEmpty ? nil
+                : packStore.packs.map(\.displayName)
+                    .joined(separator: "、"),
             fontName: fontStore.fontName,
             recordingsCount: SessionStore.list().count)
         receiverState.recordings = SessionStore.list().map { session in

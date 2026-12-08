@@ -13,7 +13,7 @@ struct ContentView: View {
         ReceiverView(recorder: recorder)
             .preferredColorScheme(.dark)
             .onAppear {
-                packStore.restoreLastPack()
+                packStore.restorePacks()
                 fontStore.restoreLastFont()
                 // 受信の流れ: 生バイト列の保存も枠の振り分けも
                 // StreamReceiver が担う。
@@ -82,7 +82,7 @@ struct ContentView: View {
                 syncPanelModes()
                 updateTriggerArming()
             }
-            .onChange(of: packStore.currentPack) { _, _ in
+            .onChange(of: packStore.packs) { _, _ in
                 syncPanelModes()
                 updateTriggerArming()
             }

@@ -175,39 +175,66 @@ enum StreamMode: String, CaseIterable {
 
 /// 読み込んだパックの保持と、ファイル取り込みを担う。
 /// あわせて、流しのモード（StreamMode）の選択も保持する。
-/// 選択できるモードは読み込んだパックの節で決まり、節が
-/// 1つしか無いパックではそのモードに固定される。
+///
+/// パックは読み込んだ分だけ全部保持する（機能パック方式:
+/// 読み込んだ分だけ機能が有効になる）。モードごとに、その
+/// モードの節を持つパックがデータを供給する。選択できる
+/// モードは、保持している全パックの節の和集合で、両方の節を
+/// 持つパック（両節パック）もそのまま扱える。
 final class ParameterPackStore: ObservableObject {
-    @Published private(set) var currentPack: ParameterPack?
+    /// 読み込んだパック全部。modeId で一意で、同じ modeId を
+    /// 読み直すと新しい方に置き換わる。並びは取り込み順
+    /// （復元時はファイル名順）。
+    @Published private(set) var packs: [ParameterPack] = []
     @Published private(set) var lastError: String?
-    /// 今どのモードで流すか。パックを読み込むたびに、そのパックで
-    /// 選べる範囲へ寄せる（validateSelection）。
+    /// 直近に取り込んだパック（取り込み結果の通知に出す
+    /// 名前用）。成功したときだけ更新する（失敗時は
+    /// lastError が優先される）。
+    @Published private(set) var lastImportedPack: ParameterPack?
+    /// 今どのモードで流すか。パックを読み込むたびに、その
+    /// パックで選べる範囲へ寄せる（validateSelection）。
     @Published private(set) var selectedMode: StreamMode = .t61
 
-    /// 現在のパックで選べるモード。節のある方だけが入る
-    /// （本体の既定に合わせて T61 を先に並べる）。
-    /// どちらの節も無いパックでは空。
-    var availableModes: [StreamMode] {
-        guard let pack = currentPack else { return [] }
-        var modes: [StreamMode] = []
-        if pack.t61 != nil { modes.append(.t61) }
-        if pack.t98 != nil { modes.append(.t98) }
-        return modes
+    /// 選択中のモードのデータを供給するパック。表示や復号で
+    /// 「今の方式データ」と言うときはこれを指す。選択中の
+    /// モードを持つパックが無ければ、保持している最初の
+    /// パック（節の無いパックだけの場合の表示用）。
+    var currentPack: ParameterPack? {
+        pack(for: selectedMode) ?? packs.first
     }
 
-    /// モードを選ぶ。現在のパックで選べないモードは無視する。
+    /// そのモードの節を持つパック。複数あれば、最後に
+    /// 取り込んだものを返す。
+    func pack(for mode: StreamMode) -> ParameterPack? {
+        packs.last { pack in
+            switch mode {
+            case .t61: return pack.t61 != nil
+            case .t98: return pack.t98 != nil
+            }
+        }
+    }
+
+    /// 保持している全パックで選べるモード（本体の既定に
+    /// 合わせて T61 を先に並べる）。どのパックにも節が
+    /// 無ければ空。
+    var availableModes: [StreamMode] {
+        StreamMode.allCases.filter { pack(for: $0) != nil }
+    }
+
+    /// モードを選ぶ。選べないモードは無視する。
     func selectMode(_ mode: StreamMode) {
         guard availableModes.contains(mode) else { return }
         selectedMode = mode
     }
 
     /// セッションに残す、そのモードでの方式の識別子。
-    /// 節が1つしか無いパックでは従来どおりパックの modeId そのまま。
-    /// 両方の節があるパックでは、モードを取り違えないよう
-    /// modeId にモードを付けて区別する。
+    /// データを供給するパックの modeId を使う。そのパックが
+    /// 両方の節を持つ場合は、モードを取り違えないよう
+    /// modeId にモードを付けて区別する。そのモードを持つ
+    /// パックが無ければ nil。
     func modeId(for mode: StreamMode) -> String? {
-        guard let pack = currentPack else { return nil }
-        if availableModes.count > 1 {
+        guard let pack = pack(for: mode) else { return nil }
+        if pack.t61 != nil && pack.t98 != nil {
             return "\(pack.modeId)#\(mode.rawValue)"
         }
         return pack.modeId
@@ -217,17 +244,18 @@ final class ParameterPackStore: ObservableObject {
     var effectiveModeId: String? { modeId(for: selectedMode) }
 
     /// 選択中のモードでの方式名（表示とセッション用）。
-    /// 両方の節があるパックでは、方式名の後ろにモードを付ける。
+    /// データを供給するパックの表示名を使い、そのパックが
+    /// 両方の節を持つ場合は後ろにモードの短い名前を付ける。
     var effectiveDisplayName: String? {
         guard let pack = currentPack else { return nil }
-        if availableModes.count > 1 {
+        if pack.t61 != nil && pack.t98 != nil {
             return "\(pack.displayName)（\(selectedMode.shortName)）"
         }
         return pack.displayName
     }
 
-    /// パックの読み込み後に、選択中のモードがそのパックで
-    /// 選べる範囲に収まるよう寄せる。
+    /// 選択中のモードが、保持しているパックで選べる範囲に
+    /// 収まるよう寄せる。
     private func validateSelection() {
         let modes = availableModes
         if !modes.contains(selectedMode) {
@@ -254,7 +282,12 @@ final class ParameterPackStore: ObservableObject {
 
     /// JSON データから取り込む。中身の検証はここで行うので、
     /// 取り込み経路（ファイル選択、アプリ内フォルダ、「開く」）は
-    /// どれでも同じ結果になる。
+    /// どれでも同じ結果になる。取り込んだパックは、同じ
+    /// modeId のものがあれば置き換え、無ければ追加する
+    /// （他のパックは保持したまま）。節を持つパックを取り
+    /// 込んだら、そのパックのモードへ選択を移す（従来、
+    /// 読み込んだパックがそのまま有効になっていた動きに
+    /// 合わせる）。
     func importPack(data: Data) {
         do {
             let pack = try JSONDecoder().decode(ParameterPack.self, from: data)
@@ -266,7 +299,18 @@ final class ParameterPackStore: ObservableObject {
                 at: Self.packsDirectory, withIntermediateDirectories: true)
             let dest = Self.packsDirectory.appendingPathComponent("\(pack.modeId).json")
             try data.write(to: dest, options: .atomic)
-            currentPack = pack
+            if let index = packs.firstIndex(
+                where: { $0.modeId == pack.modeId }) {
+                packs[index] = pack
+            } else {
+                packs.append(pack)
+            }
+            lastImportedPack = pack
+            if pack.t61 != nil {
+                selectedMode = .t61
+            } else if pack.t98 != nil {
+                selectedMode = .t98
+            }
             validateSelection()
             lastError = nil
         } catch {
@@ -274,21 +318,30 @@ final class ParameterPackStore: ObservableObject {
         }
     }
 
-    /// 起動時に、前回読み込んだパックがあれば復元する。
-    func restoreLastPack() {
-        guard currentPack == nil,
+    /// 起動時に、Packs フォルダにあるパックを全部復元する。
+    /// 復号できないファイルや未対応の形式は読み飛ばす。
+    func restorePacks() {
+        guard packs.isEmpty,
               let files = try? FileManager.default.contentsOfDirectory(
-                at: Self.packsDirectory, includingPropertiesForKeys: [.contentModificationDateKey]),
-              let latest = files
-                .filter({ $0.pathExtension == "json" })
-                .sorted(by: {
-                    ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast)
-                        > ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast)
-                }).first,
-              let data = try? Data(contentsOf: latest),
-              let pack = try? JSONDecoder().decode(ParameterPack.self, from: data)
+                at: Self.packsDirectory, includingPropertiesForKeys: nil)
         else { return }
-        currentPack = pack
+        var restored: [ParameterPack] = []
+        for url in files
+            .filter({ $0.pathExtension == "json" })
+            .sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            guard let data = try? Data(contentsOf: url),
+                  let pack = try? JSONDecoder().decode(
+                    ParameterPack.self, from: data),
+                  pack.packFormatVersion == 1 || pack.packFormatVersion == 2
+            else { continue }
+            if let index = restored.firstIndex(
+                where: { $0.modeId == pack.modeId }) {
+                restored[index] = pack
+            } else {
+                restored.append(pack)
+            }
+        }
+        packs = restored
         validateSelection()
     }
 }

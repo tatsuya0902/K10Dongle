@@ -115,7 +115,7 @@ enum FileImport {
         case .pack:
             packStore.importPack(data: data)
             if let error = packStore.lastError { return error }
-            if let pack = packStore.currentPack {
+            if let pack = packStore.lastImportedPack {
                 return "方式データを読み込みました: \(pack.displayName)"
             }
             return "方式データを読み込めませんでした"

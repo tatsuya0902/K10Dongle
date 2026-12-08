@@ -146,7 +146,7 @@ private struct DecodeControls: View {
     private var dir: URL { SessionStore.directoryURL(for: session.id) }
     private var wavURL: URL { T61SessionDecoder.decodedWavURL(dir) }
     private var canDecode: Bool {
-        guard let pack = packStore.currentPack else { return false }
+        guard let pack = packStore.pack(for: .t61) else { return false }
         guard pack.t61 != nil && pack.mcelp != nil else { return false }
         // 方式の違うセッションへ T61 の復号を誤って適用しない。
         // セッション側に識別子が無い（古い）場合は従来どおり許可する。
@@ -207,7 +207,7 @@ private struct DecodeControls: View {
     }
 
     private func decode() {
-        guard let pack = packStore.currentPack, !decoding else { return }
+        guard let pack = packStore.pack(for: .t61), !decoding else { return }
         decoding = true
         failed = false
         let dir = dir
@@ -240,7 +240,7 @@ private struct T98ExportControls: View {
 
     private var dir: URL { SessionStore.directoryURL(for: session.id) }
     private var canExport: Bool {
-        guard session.hasSymbols, let pack = packStore.currentPack else { return false }
+        guard session.hasSymbols, let pack = packStore.pack(for: .t98) else { return false }
         guard pack.t98 != nil else { return false }
         // 両方の節があるパックでは、T98 で保存したセッションの
         // 識別子（モード付き）とだけ照合する。
@@ -279,7 +279,7 @@ private struct T98ExportControls: View {
     }
 
     private func export() {
-        guard let pack = packStore.currentPack, !exporting else { return }
+        guard let pack = packStore.pack(for: .t98), !exporting else { return }
         exporting = true
         failed = false
         let dir = dir
