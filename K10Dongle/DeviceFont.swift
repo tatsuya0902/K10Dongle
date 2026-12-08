@@ -171,8 +171,10 @@ struct DeviceFont {
         case huge
         /// 周波数の小数字
         case small
-        /// メニュー用。ASCII は見出し用フォント、それ以外は
-        /// 日本語フォントで描く (どちらも高さ 16)
+        /// メニュー用。日本語フォントに字形があればそれで描く
+        /// (ASCII と半角カナの1バイト文字も日本語フォント側に
+        /// 含まれる)。無い ASCII は見出し用フォントで補う。
+        /// どちらも高さ 16。
         case menu
     }
 
@@ -194,12 +196,12 @@ struct DeviceFont {
                   let glyph = set.glyph(for: ch) else { return nil }
             return (glyph, set.advance(for: ch))
         case .menu:
-            if ch.isASCII, let glyph = label.glyph(for: ch) {
-                return (glyph, label.advance(for: ch))
-            }
             if let jp = japanese, let glyph = jp.glyph(for: ch),
                let advance = jp.advance(for: ch) {
                 return (glyph, advance)
+            }
+            if ch.isASCII, let glyph = label.glyph(for: ch) {
+                return (glyph, label.advance(for: ch))
             }
             return nil
         }
