@@ -2,22 +2,18 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// 保存済みセッションの一覧（日時・方式名・サイズ）。
-/// 方式データの読み込みもここから行う。
-/// 各セッションは共有シートで書き出せる（生バイト列、枠ごとの記録、
-/// 欠け集計などをパソコンで解析するため）。
+/// 録音データの一覧（日時・方式名・サイズ）。
+/// セットモードの「録音データ」から開く。各データは共有シートで
+/// 書き出せる（生バイト列、枠ごとの記録、欠け集計などを
+/// パソコンで解析するため）。方式データの読み込みとドングル
+/// 解除は、セットモードの別の項目に置く。
 struct SessionListView: View {
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var packStore: ParameterPackStore
-    @EnvironmentObject private var bleManager: BLEManager
-    @EnvironmentObject private var streamController: StreamController
-    /// 録っている最中のセッションを削除対象から外すために使う。
+    /// 録っている最中のデータを削除対象から外すために使う。
     @ObservedObject var recorder: SessionRecorder
     @State private var sessions: [SessionInfo] = []
-    @State private var importingPack = false
     @State private var exportTarget: SessionInfo?
     @State private var deleteTarget: SessionInfo?
-    @State private var dongleModeReleased = false
     @StateObject private var player = AudioPlayer()
 
     /// そのセッションを今まさに録っている最中かどうか。
@@ -30,9 +26,9 @@ struct SessionListView: View {
             Group {
                 if sessions.isEmpty {
                     ContentUnavailableView(
-                        "セッションがありません",
+                        "録音データがありません",
                         systemImage: "waveform.slash",
-                        description: Text("保存を開始すると、ここに日時とサイズが出ます。"))
+                        description: Text("録音すると、ここに日時とサイズが出ます。"))
                 } else {
                     List(sessions) { session in
                         VStack(alignment: .leading, spacing: 6) {
@@ -45,7 +41,9 @@ struct SessionListView: View {
                                             Text(session.modeName)
                                         }
                                         if session.recordKind == "signal" {
-                                            Text("トリガー保存")
+                                            Text("自動録音")
+                                        } else if session.recordKind == "manual" {
+                                            Text("手動録音")
                                         }
                                         Text(session.sizeText)
                                     }
@@ -86,56 +84,12 @@ struct SessionListView: View {
                     }
                 }
             }
-            .navigationTitle("保存済みセッション")
+            .navigationTitle("録音データ")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("方式データ読込") { importingPack = true }
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("閉じる") { dismiss() }
                 }
-            }
-            .safeAreaInset(edge: .bottom) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 12) {
-                        Button("ドングルモード解除") {
-                            streamController.releaseDongleMode()
-                            dongleModeReleased = true
-                        }
-                        .disabled(bleManager.connectionState != .subscribed)
-                        if dongleModeReleased {
-                            Text("解除を送りました")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Text("本体が音を出さない状態（ドングルモード）を解除します。解除すると、本体は通常どおり音を出すようになります。接続中だけ押せます。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if let pack = packStore.currentPack {
-                        Text("現在の方式データ: \(pack.displayName)")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    if let error = packStore.lastError {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal)
-                .padding(.vertical, 8)
-            }
-        }
-        .fileImporter(
-            isPresented: $importingPack,
-            allowedContentTypes: [.json],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                packStore.importPack(from: url)
             }
         }
         .sheet(item: $exportTarget) { session in
@@ -143,7 +97,7 @@ struct SessionListView: View {
                 items: SessionStore.fileURLs(for: session.id).map { $0 as Any })
         }
         .confirmationDialog(
-            "このセッションを削除しますか",
+            "この録音データを削除しますか",
             isPresented: Binding(
                 get: { deleteTarget != nil },
                 set: { if !$0 { deleteTarget = nil } }),

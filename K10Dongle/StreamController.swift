@@ -89,15 +89,11 @@ final class StreamController: ObservableObject {
     // MARK: - 接続の変化
 
     /// 購読が成立した（接続した、または再接続した）ときに呼ばれる。
-    /// 開始の意図が残っていれば開始から流し直し、無ければ状態だけ
-    /// 問い合わせて表示を本体に合わせる。
+    /// 接続したら自動で流しを始める（受信機の電源を入れる相当）。
+    /// 手動で止める操作はセットモードの接続設定に置く。止めた後に
+    /// 切断・再接続した場合は、電源を入れ直した扱いでまた始める。
     func handleSubscribed() {
-        if wantsStreaming {
-            beginCapture()
-            startKeepalive()
-        } else {
-            sendAction(0xFF)
-        }
+        startStreaming()
     }
 
     /// 切断されたときに呼ばれる。合図は止めるが、開始の意図は残す。

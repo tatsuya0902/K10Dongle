@@ -45,6 +45,16 @@ final class StreamReceiver: ObservableObject {
     /// 信号トリガー保存でセッションを開いている最中かどうか。
     @Published private(set) var triggerInSegment = false
 
+    /// 受信信号の強さの目安（0.0〜1.0）。届いた枠のシンボルの
+    /// 信頼度の平均から求める。接続の電波強度（BLE の RSSI）とは
+    /// 別物で、S メーター表示の材料にする。
+    @Published private(set) var signalLevel: Double = 0
+    /// 直近に枠が届いている（信号がある）かどうか。
+    @Published private(set) var signalPresent = false
+    /// 同期が取れている（同期語が一致した、またはトリガー保存の
+    /// セッションを開いている）かどうか。BUSY 表示の材料にする。
+    @Published private(set) var syncLocked = false
+
     /// 保存先。ContentView が SessionRecorder をつなぐ。
     weak var recorder: SessionRecorder?
     /// チャンク受信時点の RSSI を返す先。ContentView が BLEManager へつなぐ。
@@ -61,6 +71,10 @@ final class StreamReceiver: ObservableObject {
     /// トリガー保存で、同期語の一致が途絶えてからセッションを
     /// 閉じるまでの時間（秒）。
     var triggerHangTime: TimeInterval = 3.0
+    /// トリガー保存で、保存を始めるのに要る同期語の一致回数
+    /// （直近1秒以内の回数）。スケルチ相当の設定から
+    /// ContentView が対応づける。既定は1回（従来動作）。
+    var triggerRequiredHits: Int = 1
 
     private let deframer = DongleDeframer()
 
@@ -128,6 +142,15 @@ final class StreamReceiver: ObservableObject {
     private var detector: SyncPatternDetector?
     private var lastHitAt: Date?
     private var triggerTimer: Timer?
+    /// 直近の同期語の一致時刻（保存開始の回数条件の判定用）
+    private var recentHitTimes: [Date] = []
+    /// モニター（[MONI] 押し続け）でセッションを開いている最中か。
+    /// 押している間は、一致が途絶えてもセッションを閉じない。
+    private var monitorHeld = false
+    /// 信号表示（signalLevel 等）の材料
+    private var levelAverage: Double = 0
+    private var lastFrameAt: Date?
+    private var displayTimer: Timer?
     /// トリガー保存のセッションで、再生分とライブ分の時刻の並びを
     /// そろえるためのずれ（セッション開始時に決める）。
     private var segmentDateShift: TimeInterval = 0
@@ -244,6 +267,7 @@ final class StreamReceiver: ObservableObject {
         countRewinds = 0
         buffer = []
         detector?.breakContinuity()
+        recentHitTimes = []
         publish()
     }
 
@@ -256,6 +280,15 @@ final class StreamReceiver: ObservableObject {
         let countersBefore = counterSnapshot()
         countFrames += 1
         countSymbols += frame.symbolCount
+        // 信号表示の材料: 枠のシンボルの信頼度の平均をならす。
+        lastFrameAt = now
+        if !frame.symbols.isEmpty {
+            let average = Double(frame.symbols.reduce(0) {
+                $0 + Int($1.confidence)
+            }) / Double(frame.symbols.count) / 3.0
+            levelAverage = levelAverage * 0.6 + average * 0.4
+        }
+        ensureDisplayTimer()
 
         // 通し番号の飛び（BLE 側の欠け）と、本体側の取りこぼしを
         // 分けて数える。重複や古い枠は位置の追跡に混ぜない。
@@ -321,7 +354,12 @@ final class StreamReceiver: ObservableObject {
                 let dibits = frame.symbols.map { $0.dibit }
                 if detector.feed(dibits) {
                     lastHitAt = now
-                    if triggerArmed && !triggerInSegment {
+                    recentHitTimes.append(now)
+                    recentHitTimes = recentHitTimes.filter {
+                        now.timeIntervalSince($0) <= 1.0
+                    }
+                    if triggerArmed && !triggerInSegment
+                        && recentHitTimes.count >= max(1, triggerRequiredHits) {
                         openSegment(hitAt: now)
                     }
                 }
@@ -395,6 +433,7 @@ final class StreamReceiver: ObservableObject {
         detector = SyncPatternDetector(patterns: info.patterns)
         buffer = []
         lastHitAt = nil
+        recentHitTimes = []
         triggerArmed = true
         triggerTimer?.invalidate()
         triggerTimer = Timer.scheduledTimer(
@@ -443,6 +482,27 @@ final class StreamReceiver: ObservableObject {
         detector = nil
         buffer = []
         lastHitAt = nil
+        recentHitTimes = []
+        monitorHeld = false
+    }
+
+    /// モニター（[MONI] 押し続け）の入り切り。受信画面の状態機械
+    /// （ReceiverState.monitorHeld）から ContentView が写す。
+    /// 待機中に押したら、同期語の一致を待たずにセッションを
+    /// 始める（スケルチ開放に相当する手動ホールド）。押している
+    /// 間は、一致が途絶えてもセッションを閉じない。離したら、
+    /// その時点から通常の閉じ条件（途絶えて一定時間）に戻る。
+    func setMonitorHold(_ held: Bool) {
+        monitorHeld = held
+        if held {
+            if triggerArmed && !triggerInSegment {
+                lastHitAt = Date()
+                openSegment(hitAt: Date())
+            }
+        } else if triggerInSegment {
+            // 離した時点を最後の一致として、閉じまでの時間を数える
+            lastHitAt = Date()
+        }
     }
 
     /// 同期語が一致したので、セッションを始める。開始位置は
@@ -502,7 +562,10 @@ final class StreamReceiver: ObservableObject {
                 segmentDateShift = 0
                 return
             }
-            if let lastHitAt, now.timeIntervalSince(lastHitAt) > triggerHangTime {
+            if monitorHeld {
+                // モニターで開いている間は閉じない
+                lastHitAt = now
+            } else if let lastHitAt, now.timeIntervalSince(lastHitAt) > triggerHangTime {
                 closeSegment()
             }
         }
@@ -568,5 +631,26 @@ final class StreamReceiver: ObservableObject {
         // 枠内の「落とした累計」の増分で数えた値を使う。
         // 通算位置の連続性から求めた残りの飛びは集計（summary）にだけ残す。
         deviceDroppedSymbols = countDroppedByCounter
+        // 信号表示: 枠が直近に届いていれば信号あり、同期語の一致が
+        // 直近にあれば同期ありとする。
+        let now = Date()
+        signalLevel = levelAverage
+        signalPresent = lastFrameAt.map {
+            now.timeIntervalSince($0) < 0.7
+        } ?? false
+        syncLocked = triggerInSegment || (lastHitAt.map {
+            now.timeIntervalSince($0) < 1.2
+        } ?? false)
+    }
+
+    /// 信号表示の時間経過による減衰を反映するためのタイマー。
+    /// 枠が届かなくなっても BUSY や S メーターが残らないようにする。
+    private func ensureDisplayTimer() {
+        guard displayTimer == nil else { return }
+        displayTimer = Timer.scheduledTimer(
+            withTimeInterval: 0.5, repeats: true
+        ) { [weak self] _ in
+            self?.publish()
+        }
     }
 }

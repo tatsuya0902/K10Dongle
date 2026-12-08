@@ -7,74 +7,127 @@ struct ContentView: View {
     @EnvironmentObject private var streamController: StreamController
     @EnvironmentObject private var streamReceiver: StreamReceiver
     @StateObject private var recorder = SessionRecorder()
-    @State private var showingSessions = false
 
     var body: some View {
-        ReceiverView(
-            recorder: recorder,
-            onShowSessions: { showingSessions = true }
-        )
-        .preferredColorScheme(.dark)
-        .sheet(isPresented: $showingSessions) {
-            SessionListView(recorder: recorder)
-        }
-        .onAppear {
-            packStore.restoreLastPack()
-            // 受信の流れ: 生バイト列の保存も枠の振り分けも
-            // StreamReceiver が担う。
-            bleManager.onReceive = { data in
-                streamReceiver.receive(data)
+        ReceiverView(recorder: recorder)
+            .preferredColorScheme(.dark)
+            .onAppear {
+                packStore.restoreLastPack()
+                // 受信の流れ: 生バイト列の保存も枠の振り分けも
+                // StreamReceiver が担う。
+                bleManager.onReceive = { data in
+                    streamReceiver.receive(data)
+                }
+                streamReceiver.recorder = recorder
+                streamReceiver.rssiProvider = { bleManager.lastRSSI }
+                streamReceiver.onControlResponse = { payload in
+                    streamController.handleResponse(payload: payload)
+                }
+                // 信号トリガー保存のセッション開始に要る情報は、
+                // 押された時点ではなく一致した時点の方式データと
+                // 周波数で組み立てる。モードは選択中のものを使い、
+                // 見張るパターンもそのモードの節から組み立てる。
+                streamReceiver.triggerSessionProvider = {
+                    guard let pack = packStore.currentPack else { return nil }
+                    return SignalTrigger.SessionInfo(
+                        modeName: packStore.effectiveDisplayName,
+                        frequencyHz: receiverState.frequencyHz,
+                        modeId: packStore.effectiveModeId,
+                        symbolRateHz: pack.symbolRateHz,
+                        recordSymbolDetail: packStore.selectedMode == .t98
+                            && pack.t98 != nil,
+                        patterns: SignalTrigger.patterns(
+                            from: pack, mode: packStore.selectedMode))
+                }
+                streamController.sendPayload = { payload in
+                    bleManager.write(DongleProtocol.buildFrame(payload: payload))
+                }
+                // 流すモードの保持を、選択中のモードに合わせておく
+                // （開始前なので送信はしない）。
+                streamController.applyStreamMode(packStore.selectedMode)
+                streamController.onStartRequested = {
+                    streamReceiver.resetTracking()
+                }
+                recorder.streamSummaryProvider = {
+                    streamReceiver.sessionSummary()
+                }
+                // パネルの状態機械への写しと依頼先。
+                syncPanelModes()
+                receiverState.onStreamModeRequested = { mode in
+                    packStore.selectMode(mode)
+                }
+                streamReceiver.triggerRequiredHits =
+                    Self.requiredHits(forSqlLevel: receiverState.sqlLevel)
+                updateTriggerArming()
             }
-            streamReceiver.recorder = recorder
-            streamReceiver.rssiProvider = { bleManager.lastRSSI }
-            streamReceiver.onControlResponse = { payload in
-                streamController.handleResponse(payload: payload)
+            .onChange(of: bleManager.connectionState) { _, newState in
+                switch newState {
+                case .subscribed:
+                    streamController.handleSubscribed()
+                case .idle:
+                    streamController.handleDisconnected()
+                default:
+                    break
+                }
             }
-            // 信号トリガー保存のセッション開始に要る情報は、
-            // 押された時点ではなく一致した時点の方式データと
-            // 周波数で組み立てる。モードは選択中のものを使い、
-            // 見張るパターンもそのモードの節から組み立てる。
-            streamReceiver.triggerSessionProvider = {
-                guard let pack = packStore.currentPack else { return nil }
-                return SignalTrigger.SessionInfo(
-                    modeName: packStore.effectiveDisplayName,
-                    frequencyHz: receiverState.frequencyHz,
-                    modeId: packStore.effectiveModeId,
-                    symbolRateHz: pack.symbolRateHz,
-                    recordSymbolDetail: packStore.selectedMode == .t98 && pack.t98 != nil,
-                    patterns: SignalTrigger.patterns(
-                        from: pack, mode: packStore.selectedMode))
+            .onChange(of: packStore.selectedMode) { _, newMode in
+                // モードの切り替え。受け側を先に切り替えて（開いている
+                // セッションを閉じ、見張るパターンを組み直す）、その後に
+                // 本体へ動作8を送る。開始していないときは保持の
+                // 付け替えだけで、送信は次の開始手順に任せる。
+                streamReceiver.handleStreamModeSwitch()
+                streamController.applyStreamMode(newMode)
+                syncPanelModes()
+                updateTriggerArming()
             }
-            streamController.sendPayload = { payload in
-                bleManager.write(DongleProtocol.buildFrame(payload: payload))
+            .onChange(of: packStore.currentPack) { _, _ in
+                syncPanelModes()
+                updateTriggerArming()
             }
-            // 流すモードの保持を、選択中のモードに合わせておく
-            // （開始前なので送信はしない）。
-            streamController.applyStreamMode(packStore.selectedMode)
-            streamController.onStartRequested = {
-                streamReceiver.resetTracking()
+            .onChange(of: receiverState.recordingEnabled) { _, _ in
+                updateTriggerArming()
             }
-            recorder.streamSummaryProvider = {
-                streamReceiver.sessionSummary()
+            .onChange(of: recorder.isRecording) { _, _ in
+                // 手動録音が終わったら、録音 ON の間はトリガー
+                // 待機へ戻す。トリガーのセッション中は待機が
+                // 立ったままなので何もしない。
+                updateTriggerArming()
             }
-        }
-        .onChange(of: bleManager.connectionState) { _, newState in
-            switch newState {
-            case .subscribed:
-                streamController.handleSubscribed()
-            case .idle:
-                streamController.handleDisconnected()
-            default:
-                break
+            .onChange(of: receiverState.sqlLevel) { _, level in
+                streamReceiver.triggerRequiredHits =
+                    Self.requiredHits(forSqlLevel: level)
             }
-        }
-        .onChange(of: packStore.selectedMode) { _, newMode in
-            // モードの切り替え。受け側を先に切り替えて（開いている
-            // セッションを閉じ、見張るパターンを組み直す）、その後に
-            // 本体へ動作8を送る。開始していないときは保持の
-            // 付け替えだけで、送信は次の開始手順に任せる。
-            streamReceiver.handleStreamModeSwitch()
-            streamController.applyStreamMode(newMode)
+            .onChange(of: receiverState.monitorHeld) { _, held in
+                streamReceiver.setMonitorHold(held)
+            }
+    }
+
+    /// パネルの状態機械へ、方式データで選べるモードを写す。
+    private func syncPanelModes() {
+        receiverState.configureModes(
+            available: packStore.availableModes,
+            selected: packStore.selectedMode,
+            displayName: packStore.currentPack?.displayName)
+    }
+
+    /// スケルチ相当のレベル（0〜32）から、保存を始めるのに要る
+    /// 同期語の一致回数（直近1秒以内）への対応づけ。
+    /// レベル 0〜10 は1回（従来動作）、11〜21 は2回、22〜32 は3回。
+    static func requiredHits(forSqlLevel level: Int) -> Int {
+        1 + min(max(level, 0), 32) / 11
+    }
+
+    /// 録音 ON の間は、方式データがあれば信号トリガーの待機を
+    /// 保つ。OFF なら待機をやめる（開いているセッションも閉じる）。
+    private func updateTriggerArming() {
+        if receiverState.recordingEnabled {
+            if packStore.currentPack != nil,
+               !streamReceiver.triggerArmed,
+               !recorder.isRecording {
+                streamReceiver.armTrigger()
+            }
+        } else if streamReceiver.triggerArmed {
+            streamReceiver.disarmTrigger()
         }
     }
 }

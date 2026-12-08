@@ -1,77 +1,1134 @@
 import Foundation
 
-/// 受信画面の表示状態と、周波数の直接入力を担う。
-/// 確定した周波数はここに保持する。本体への送信は着手順③で入れる。
+/// メモリーチャンネル1件。アプリ内に保存し、呼び出すとアプリの
+/// 状態（周波数、方式、ステップ）がこの組み合わせになる。
+/// 本体への同調送信は本体側の対応（種別723・動作7）がまだ無いため、
+/// ここではアプリ内状態までを扱う。
+struct MemoryChannel: Codable, Equatable {
+    var number: Int
+    var frequencyHz: Double
+    /// StreamMode の rawValue。方式が無い場合は空文字。
+    var modeRaw: String
+    var stepHz: Double
+    var name: String
+}
+
+/// クイックリコール1件（数字キー 1〜9 への受信状態の登録）。
+struct QuickRecall: Codable, Equatable {
+    var frequencyHz: Double
+    var modeRaw: String
+    var stepHz: Double
+}
+
+/// パネルから外部（接続、保存、方式データ等）への依頼。
+/// ReceiverState は通信や保存を持たないので、依頼だけを積み、
+/// ReceiverView が環境オブジェクトで実行する。
+enum PanelAction: Equatable {
+    case openRecordings
+    case importPack
+    case toggleConnection
+    case toggleStreaming
+    case toggleManualRecording
+    case releaseDongleMode
+}
+
+/// セットモードの表示に要る、アプリ側の現在状態。
+/// ReceiverView が環境オブジェクトから組み立てて渡す。
+struct PanelSettingsContext: Equatable {
+    var connected = false
+    var connectionLabel = "未接続"
+    var streaming = false
+    var manualRecording = false
+    var packName: String? = nil
+    var recordingsCount = 0
+}
+
+/// DJ-X100 の操作の組み立てを K10Dongle に写した、受信パネルの
+/// 状態機械。画面（ReceiverView）はこの状態を描き、キーの入力を
+/// ここのメソッドへ渡すだけにする。
+///
+/// 写した作法（仕様書 DJX100-UI-SPEC.md 第1部）:
+/// - VFO モードとメモリーモードは [V/M] 短押しで切り替える
+/// - 周波数の直接入力は、MHz 桁 → [SKIP（.）] → kHz 桁の順で、
+///   [SET] または kHz 桁6桁で確定する。取り消しは [MONI]
+/// - 選択画面では、入ったキーが確定を兼ね、数字キーがカーソルに
+///   なる（2=上、8=下、4=左、6=右、5=確定、7=戻る、1=抜ける）
+/// - メモリー登録は「書込→はい」をするまで保持されない
+/// - [FUNC] は保持時間（初期値5秒）つきの状態として持つ
 final class ReceiverState: ObservableObject {
-    enum TuningSource: String {
-        case vfo = "VFO"
-        case memory = "MEM"
+    enum OperatingMode: Equatable {
+        case vfo
+        case memory
     }
 
-    /// 確定した周波数（Hz）。初期値は表示確認用のダミー。
-    @Published var frequencyHz: Double = 145_000_000
-    /// VFO / メモリーの表示切替
-    @Published var tuningSource: TuningSource = .vfo
-    /// メモリーチャンネル番号
-    @Published var memoryChannel: Int = 1
-    /// Sメーターの仮表示値（0.0〜1.0）。実値の換算は後段で差し替える。
-    @Published var sMeterLevel: Double = 0
-    /// 受信中かどうか（notifyが届いている間の表示用）
-    @Published var isReceiving: Bool = false
-
-    /// 直接入力中の数字。受信機の作法どおり、右詰めで保持する（単位は 10 Hz）。
-    @Published private(set) var entryDigits: String = ""
-
-    /// 表示桁数。10 Hz 単位で 9 桁（小数以下5桁。6.25 kHz ステップの周波数まで表せる）。
-    private let entryDigitCount = 9
-
-    var isEnteringFrequency: Bool { !entryDigits.isEmpty }
-
-    var frequencyText: String {
-        let mhz = frequencyHz / 1_000_000
-        return String(format: "%010.5f", mhz)
+    enum Screen: Equatable {
+        case receive
+        case modeGenre
+        case modeDetail
+        case stepSelect
+        case memoryKindSelect
+        case memoryForm
+        case memoryFormNumber
+        case memoryFormConfirm
+        case setCategory
+        case setItems
+        case setValue
+        case sqlAdjust
+        case mhzAdjust
+        case quickRecallList
     }
 
-    /// 入力中の表示。まだ入っていない桁は "-" で示し、小数点は MHz の位置に固定する。
-    var entryText: String {
-        let padded = String(repeating: "-", count: entryDigitCount - entryDigits.count) + entryDigits
-        let point = padded.index(padded.startIndex, offsetBy: 4)
-        return String(padded[..<point]) + "." + String(padded[point...])
+    // MARK: - 受信状態
+
+    @Published private(set) var operatingMode: OperatingMode = .vfo
+    @Published private(set) var screen: Screen = .receive
+    @Published private(set) var vfoFrequencyHz: Double = 145_000_000
+    /// メモリーモードで呼び出しているチャンネル番号
+    @Published private(set) var currentChannelNumber: Int?
+    /// VFO のステップ（Hz）
+    @Published private(set) var stepHz: Double = 20_000
+    /// メモリーモードで一時的に変えたステップ（チャンネル変更で消える）
+    private var memoryStepOverride: Double?
+    /// オフセットステップの ON/OFF（表示と状態のみ。本体側の
+    /// 対応が無いため、周波数そのものへの加算はまだ行わない）
+    @Published private(set) var offsetStepOn = false
+    @Published private(set) var funcActive = false
+    @Published private(set) var keyLocked = false
+    /// [MONI] を押している間だけ立つ（モニター）
+    @Published private(set) var monitorHeld = false
+    /// スケルチ相当のレベル（0〜32）。信号トリガー保存で、同期語の
+    /// 一致が何回そろったら保存を始めるかへ対応づける
+    /// （対応づけは ContentView が StreamReceiver へ渡す）。
+    @Published private(set) var sqlLevel: Int = 8
+    /// 録音（信号トリガー保存）の ON/OFF。セットモードの項目。
+    @Published var recordingEnabled: Bool = true {
+        didSet { saveSettings() }
     }
 
-    // MARK: - 直接入力
-
-    func inputDigit(_ digit: Int) {
-        guard (0...9).contains(digit), entryDigits.count < entryDigitCount else { return }
-        // 直接入力は VFO に対して行う。メモリー表示のときに数字を打ったら VFO へ移る。
-        if tuningSource == .memory { tuningSource = .vfo }
-        entryDigits.append(String(digit))
+    /// 現在の有効な周波数（Hz）。メモリーモードでは呼び出し中の
+    /// チャンネルの周波数、VFO モードでは VFO の周波数。
+    var frequencyHz: Double {
+        if operatingMode == .memory,
+           let number = currentChannelNumber,
+           let channel = channel(number: number) {
+            return channel.frequencyHz
+        }
+        return vfoFrequencyHz
     }
 
-    /// CLR 短押し: 1文字消す。
-    func deleteEntryDigit() {
-        guard !entryDigits.isEmpty else { return }
-        entryDigits.removeLast()
+    /// 現在の有効なステップ（Hz）。
+    var effectiveStepHz: Double {
+        if operatingMode == .memory,
+           let number = currentChannelNumber,
+           let channel = channel(number: number) {
+            return memoryStepOverride ?? channel.stepHz
+        }
+        return stepHz
     }
 
-    /// CLR 長押し: 入力をすべて取り消す。
-    func cancelEntry() {
-        entryDigits = ""
+    /// 呼び出し中のチャンネルのネーム（無ければ nil）
+    var currentMemoryName: String? {
+        guard operatingMode == .memory,
+              let number = currentChannelNumber,
+              let channel = channel(number: number),
+              !channel.name.isEmpty else { return nil }
+        return channel.name
     }
 
-    /// ENT: 入力を確定して周波数へ反映する。
-    func commitEntry() {
-        guard !entryDigits.isEmpty, let value = Double(entryDigits) else { return }
-        frequencyHz = value * 10
-        entryDigits = ""
-        applyFrequencyToDevice()
+    // MARK: - 方式（モード）の写し
+
+    /// 方式データで選べるモード。ContentView がパックから写す。
+    @Published private(set) var availableModes: [StreamMode] = []
+    /// 選択中のモードの写し（実際の選択は ParameterPackStore が持つ）
+    @Published private(set) var selectedMode: StreamMode = .t61
+    /// パックの方式名（モードが無いパック向けの表示用）
+    @Published private(set) var packDisplayName: String?
+    /// モード選択が決まったときの依頼先。ContentView が
+    /// ParameterPackStore へつなぐ。
+    var onStreamModeRequested: ((StreamMode) -> Void)?
+
+    /// LCD の MODE 表示に出す名前。
+    var modeDisplayName: String {
+        if !availableModes.isEmpty {
+            return selectedMode.shortName
+        }
+        return packDisplayName ?? "----"
     }
 
-    // MARK: - 本体への送信（着手順③で実装する）
+    func configureModes(available: [StreamMode], selected: StreamMode,
+                        displayName: String?) {
+        availableModes = available
+        selectedMode = selected
+        packDisplayName = displayName
+    }
 
-    /// 確定した周波数を本体へ送る場所。
-    /// 着手順③で、BLE 経由の周波数変更の送信をここへ差し込む。今は送らない。
-    func applyFrequencyToDevice() {
-        // まだ何もしない。表示とアプリ内状態の保持だけが現段階の動作。
+    // MARK: - ステップの候補
+
+    /// ステップの候補（表示名と Hz）。実機の一覧に倣う。
+    static let stepOptions: [(label: String, hz: Double)] = [
+        ("1.00", 1_000), ("5.00", 5_000), ("6.25", 6_250),
+        ("8.33", 25_000.0 / 3.0), ("10.00", 10_000), ("12.50", 12_500),
+        ("15.00", 15_000), ("20.00", 20_000), ("25.00", 25_000),
+        ("30.00", 30_000), ("50.00", 50_000), ("100.0", 100_000),
+        ("125.0", 125_000), ("200.0", 200_000),
+    ]
+
+    /// ステップの表示（kHz。100kHz 未満は小数2桁、以上は1桁）
+    static func stepText(_ hz: Double) -> String {
+        let khz = hz / 1_000
+        if khz < 100 {
+            return String(format: "%.2f", khz)
+        }
+        return String(format: "%.1f", khz)
+    }
+
+    // MARK: - 周波数の表示組み立て
+
+    /// 周波数表示の部品（整数部、小数部の上4桁、下2桁）。
+    /// 実機の表示に倣い、下2桁を小さく出すために分ける。
+    static func frequencyParts(_ hz: Double)
+        -> (integer: String, fractionHigh: String, fractionLow: String) {
+        let totalHz = Int(hz.rounded())
+        let integer = totalHz / 1_000_000
+        let fraction = totalHz % 1_000_000
+        let digits = String(format: "%06d", fraction)
+        return (String(integer),
+                String(digits.prefix(4)),
+                String(digits.suffix(2)))
+    }
+
+    /// 周波数の短い表示（選択画面の詳細欄用）
+    static func frequencyText(_ hz: Double) -> String {
+        let parts = frequencyParts(hz)
+        return "\(parts.integer).\(parts.fractionHigh)\(parts.fractionLow)"
+    }
+
+    // MARK: - 周波数の直接入力
+
+    private enum EntryTarget { case vfo, memoryForm }
+
+    @Published private(set) var entryMHzDigits = ""
+    @Published private(set) var entryDotPressed = false
+    @Published private(set) var entryFractionDigits = ""
+    /// 受信できない周波数で確定しようとした（エラー表示用）
+    @Published private(set) var entryInvalid = false
+    private var entryTarget: EntryTarget = .vfo
+
+    var isEnteringFrequency: Bool { !entryMHzDigits.isEmpty || entryDotPressed }
+
+    /// 入力の確定先がメモリーフォームかどうか（表示の振り分け用）
+    var entryTargetIsForm: Bool { entryTarget == .memoryForm }
+
+    private func startEntry(target: EntryTarget) {
+        entryMHzDigits = ""
+        entryDotPressed = false
+        entryFractionDigits = ""
+        entryInvalid = false
+        entryTarget = target
+    }
+
+    private func clearEntry() {
+        entryMHzDigits = ""
+        entryDotPressed = false
+        entryFractionDigits = ""
+        entryInvalid = false
+    }
+
+    /// 入力中の値（Hz）。MHz 桁だけの途中でも値として読める。
+    private var entryValueHz: Double {
+        let mhz = Double(entryMHzDigits) ?? 0
+        var fraction = entryFractionDigits
+        while fraction.count < 6 { fraction += "0" }
+        return mhz * 1_000_000 + (Double(fraction) ?? 0)
+    }
+
+    /// 受信できる周波数かどうか（本体 BK4829 の同調範囲に倣う）
+    static func isReceivable(_ hz: Double) -> Bool {
+        (18_000_000...580_000_000).contains(hz)
+            || (760_000_000...1_160_000_000).contains(hz)
+    }
+
+    private func confirmEntry() {
+        let value = entryValueHz
+        guard Self.isReceivable(value) else {
+            // 受信できない周波数は確定しない（実機のエラー音相当）
+            entryInvalid = true
+            return
+        }
+        switch entryTarget {
+        case .vfo:
+            operatingMode = .vfo
+            vfoFrequencyHz = value
+        case .memoryForm:
+            memoryForm?.frequencyHz = value
+        }
+        clearEntry()
+    }
+
+    // MARK: - メモリー
+
+    @Published private(set) var memories: [MemoryChannel] = []
+    @Published private(set) var quickRecalls: [Int: QuickRecall] = [:]
+
+    /// メモリー登録の編集中の内容。「書込→はい」をするまで
+    /// memories へは反映されない。
+    struct MemoryForm: Equatable {
+        var isEdit: Bool
+        var number: Int
+        var frequencyHz: Double
+        var mode: StreamMode?
+        var stepHz: Double
+        var pending: Pending?
+        enum Pending: Equatable { case write, delete }
+    }
+    @Published private(set) var memoryForm: MemoryForm?
+
+    func channel(number: Int) -> MemoryChannel? {
+        memories.first { $0.number == number }
+    }
+
+    /// 空いている一番小さい番号（1〜999）
+    private var smallestFreeNumber: Int {
+        let used = Set(memories.map(\.number))
+        return (1...999).first { !used.contains($0) } ?? 999
+    }
+
+    private func persistFormWrite() {
+        guard let form = memoryForm else { return }
+        let existing = channel(number: form.number)
+        let channel = MemoryChannel(
+            number: form.number,
+            frequencyHz: form.frequencyHz,
+            modeRaw: form.mode?.rawValue ?? "",
+            stepHz: form.stepHz,
+            name: existing?.name ?? "")
+        memories.removeAll { $0.number == form.number }
+        memories.append(channel)
+        memories.sort { $0.number < $1.number }
+        saveMemories()
+    }
+
+    /// チャンネルを呼び出す。方式が今と違えば切り替えも依頼する。
+    private func recallChannel(_ number: Int) {
+        guard let channel = channel(number: number) else { return }
+        operatingMode = .memory
+        currentChannelNumber = number
+        memoryStepOverride = nil
+        if let mode = StreamMode(rawValue: channel.modeRaw),
+           mode != selectedMode {
+            onStreamModeRequested?(mode)
+        }
+    }
+
+    // MARK: - 選択画面の共通処理
+
+    @Published private(set) var selectionIndex = 0
+    private var stepReturnToForm = false
+    private var sqlReturnToSetItems = false
+
+    /// 選択画面に出す行（題と詳細）
+    struct ListRow: Equatable {
+        var title: String
+        var detail: String? = nil
+    }
+
+    /// 現在の画面の行一覧。選択画面でない画面では空。
+    var currentRows: [ListRow] {
+        switch screen {
+        case .receive, .sqlAdjust, .mhzAdjust, .memoryFormNumber:
+            return []
+        case .modeGenre:
+            return [ListRow(title: "デジタル")]
+        case .modeDetail:
+            return availableModes.map { mode in
+                ListRow(title: mode.shortName,
+                        detail: (mode == .t98 ? "DCR" : nil))
+            }
+        case .stepSelect:
+            let current = stepReturnToForm
+                ? (memoryForm?.stepHz ?? stepHz) : effectiveStepHz
+            return Self.stepOptions.map { option in
+                ListRow(title: "\(option.label) kHz",
+                        detail: option.hz == current ? "●" : nil)
+            }
+        case .memoryKindSelect:
+            return [ListRow(title: "オールメモリー", detail: "●")]
+        case .memoryForm:
+            guard let form = memoryForm else { return [] }
+            var rows = [
+                ListRow(title: "メモリー番号",
+                        detail: String(format: "%03d", form.number)),
+                ListRow(title: "周波数",
+                        detail: Self.frequencyText(form.frequencyHz)),
+                ListRow(title: "方式",
+                        detail: form.mode?.shortName ?? "なし"),
+                ListRow(title: "ステップ",
+                        detail: "\(Self.stepText(form.stepHz)) kHz"),
+                ListRow(title: "書込"),
+            ]
+            if form.isEdit {
+                rows.append(ListRow(title: "削除"))
+            }
+            return rows
+        case .memoryFormConfirm:
+            return [ListRow(title: "はい"), ListRow(title: "いいえ")]
+        case .setCategory:
+            return PanelSettings.categories.map { ListRow(title: $0) }
+        case .setItems:
+            return settingsItems.map {
+                ListRow(title: $0.title, detail: $0.detail)
+            }
+        case .setValue:
+            return [ListRow(title: "OFF", detail: recordingEnabled ? nil : "●"),
+                    ListRow(title: "ON", detail: recordingEnabled ? "●" : nil)]
+        case .quickRecallList:
+            return quickRecalls.keys.sorted().map { digit in
+                let recall = quickRecalls[digit]!
+                return ListRow(
+                    title: "\(digit)",
+                    detail: Self.frequencyText(recall.frequencyHz))
+            }
+        }
+    }
+
+    private func openScreen(_ next: Screen, selection: Int = 0) {
+        screen = next
+        selectionIndex = selection
+    }
+
+    /// 1つ前の階層へ戻る。フォームや入力の編集中の内容は捨てる。
+    private func goBack() {
+        switch screen {
+        case .receive:
+            break
+        case .modeDetail:
+            openScreen(.modeGenre)
+        case .stepSelect:
+            openScreen(stepReturnToForm ? .memoryForm : .receive)
+        case .memoryForm:
+            memoryForm = nil
+            openScreen(.receive)
+        case .memoryFormNumber, .memoryFormConfirm:
+            openScreen(.memoryForm, selection: selectionIndex)
+        case .setItems:
+            openScreen(.setCategory, selection: setCategoryIndex)
+        case .setValue:
+            openScreen(.setItems)
+        case .sqlAdjust:
+            openScreen(sqlReturnToSetItems ? .setItems : .receive)
+        case .mhzAdjust:
+            confirmMHzAdjust()
+            openScreen(.receive)
+        case .modeGenre, .memoryKindSelect, .setCategory, .quickRecallList:
+            openScreen(.receive)
+        }
+    }
+
+    /// 選択画面から受信画面へ抜ける（数字キー 1 の作法）
+    private func exitToReceive() {
+        if screen == .memoryForm || screen == .memoryFormNumber
+            || screen == .memoryFormConfirm {
+            memoryForm = nil
+        }
+        openScreen(.receive)
+    }
+
+    /// 選択の確定。今いる画面ごとに行き先が決まる。
+    private func confirmSelection() {
+        let rows = currentRows
+        guard rows.indices.contains(selectionIndex) else { return }
+        switch screen {
+        case .modeGenre:
+            let index = availableModes.firstIndex(of: selectedMode) ?? 0
+            openScreen(.modeDetail, selection: index)
+        case .modeDetail:
+            let mode = availableModes[selectionIndex]
+            selectedMode = mode
+            onStreamModeRequested?(mode)
+            openScreen(.receive)
+        case .stepSelect:
+            let hz = Self.stepOptions[selectionIndex].hz
+            if stepReturnToForm {
+                memoryForm?.stepHz = hz
+                openScreen(.memoryForm, selection: 3)
+            } else if operatingMode == .memory {
+                memoryStepOverride = hz
+                openScreen(.receive)
+            } else {
+                stepHz = hz
+                openScreen(.receive)
+            }
+        case .memoryKindSelect:
+            openScreen(.receive)
+        case .memoryForm:
+            confirmFormItem(selectionIndex)
+        case .memoryFormConfirm:
+            confirmFormPending(selectionIndex == 0)
+        case .setCategory:
+            setCategoryIndex = selectionIndex
+            openScreen(.setItems)
+        case .setItems:
+            confirmSettingsItem(selectionIndex)
+        case .setValue:
+            recordingEnabled = (selectionIndex == 1)
+            openScreen(.setItems)
+        case .quickRecallList:
+            let digits = quickRecalls.keys.sorted()
+            applyQuickRecall(digits[selectionIndex])
+            openScreen(.receive)
+        default:
+            break
+        }
+    }
+
+    // MARK: - メモリーフォームの操作
+
+    private func confirmFormItem(_ index: Int) {
+        guard memoryForm != nil else { return }
+        switch index {
+        case 0:
+            openScreen(.memoryFormNumber)
+        case 1:
+            // 周波数は直接入力で編集する。確定先はフォーム。
+            startEntry(target: .memoryForm)
+        case 2:
+            // 方式は選べる範囲で順に切り替える
+            if !availableModes.isEmpty {
+                let current = memoryForm?.mode
+                let next: StreamMode?
+                if let current,
+                   let position = availableModes.firstIndex(of: current) {
+                    next = availableModes[(position + 1) % availableModes.count]
+                } else {
+                    next = availableModes.first
+                }
+                memoryForm?.mode = next
+            }
+        case 3:
+            stepReturnToForm = true
+            let current = memoryForm?.stepHz ?? stepHz
+            let index = Self.stepOptions.firstIndex { $0.hz == current } ?? 0
+            openScreen(.stepSelect, selection: index)
+        case 4:
+            memoryForm?.pending = .write
+            openScreen(.memoryFormConfirm, selection: 0)
+        case 5:
+            memoryForm?.pending = .delete
+            openScreen(.memoryFormConfirm, selection: 0)
+        default:
+            break
+        }
+    }
+
+    private func confirmFormPending(_ yes: Bool) {
+        guard let form = memoryForm else { return }
+        guard yes, let pending = form.pending else {
+            openScreen(.memoryForm, selection: form.pending == .delete ? 5 : 4)
+            return
+        }
+        switch pending {
+        case .write:
+            persistFormWrite()
+            let wasEdit = form.isEdit
+            let number = form.number
+            memoryForm = nil
+            if wasEdit {
+                operatingMode = .memory
+                currentChannelNumber = number
+                memoryStepOverride = nil
+            } else {
+                // 書き込み後は VFO モードに戻る（実機の作法）
+                operatingMode = .vfo
+            }
+            setNotice("メモリー \(String(format: "%03d", number)) に書き込みました")
+            openScreen(.receive)
+        case .delete:
+            memories.removeAll { $0.number == form.number }
+            saveMemories()
+            if currentChannelNumber == form.number {
+                currentChannelNumber = nil
+                if operatingMode == .memory {
+                    operatingMode = .vfo
+                }
+            }
+            memoryForm = nil
+            setNotice("メモリー \(String(format: "%03d", form.number)) を削除しました")
+            openScreen(.receive)
+        }
+    }
+
+    // MARK: - セットモード
+
+    /// セットモードの分類（K10Dongle に意味のあるものだけ）
+    private enum PanelSettings {
+        static let categories = ["録音", "接続", "方式データ", "確認"]
+    }
+
+    private var setCategoryIndex = 0
+    /// ReceiverView が渡す現在状態（項目の詳細表示に使う）
+    @Published var settingsContext = PanelSettingsContext()
+    /// 外部への依頼（ReceiverView が実行する）
+    @Published private(set) var pendingAction: PanelAction?
+    /// 実行結果など、状態行へ一時的に出す文言
+    @Published private(set) var notice: String?
+    private var noticeAt: Date?
+
+    private struct SettingsItem {
+        var title: String
+        var detail: String?
+        var action: Action
+        enum Action {
+            case none
+            case valueRecording
+            case panel(PanelAction)
+            case sql
+            case modeSelect
+        }
+    }
+
+    private var settingsItems: [SettingsItem] {
+        let context = settingsContext
+        switch PanelSettings.categories[setCategoryIndex] {
+        case "録音":
+            return [
+                SettingsItem(title: "録音",
+                             detail: recordingEnabled ? "ON" : "OFF",
+                             action: .valueRecording),
+                SettingsItem(title: "手動録音",
+                             detail: context.manualRecording ? "停止する" : "開始する",
+                             action: .panel(.toggleManualRecording)),
+                SettingsItem(title: "スケルチ",
+                             detail: "SQL \(sqlLevel)",
+                             action: .sql),
+                SettingsItem(title: "録音データ",
+                             detail: "\(context.recordingsCount) 件",
+                             action: .panel(.openRecordings)),
+            ]
+        case "接続":
+            return [
+                SettingsItem(title: "接続",
+                             detail: context.connected ? "切断する" : "接続する",
+                             action: .panel(.toggleConnection)),
+                SettingsItem(title: "流し",
+                             detail: context.streaming ? "停止する" : "開始する",
+                             action: .panel(.toggleStreaming)),
+                SettingsItem(title: "ドングル解除",
+                             detail: nil,
+                             action: .panel(.releaseDongleMode)),
+            ]
+        case "方式データ":
+            return [
+                SettingsItem(title: "読み込み",
+                             detail: nil,
+                             action: .panel(.importPack)),
+                SettingsItem(title: "方式の切り替え",
+                             detail: modeDisplayName,
+                             action: .modeSelect),
+            ]
+        default: // 確認
+            return [
+                SettingsItem(title: "現在の方式データ",
+                             detail: context.packName ?? "未読込",
+                             action: .none),
+                SettingsItem(title: "接続状態",
+                             detail: context.connectionLabel,
+                             action: .none),
+                SettingsItem(title: "録音データ",
+                             detail: "\(context.recordingsCount) 件",
+                             action: .none),
+            ]
+        }
+    }
+
+    private func confirmSettingsItem(_ index: Int) {
+        let items = settingsItems
+        guard items.indices.contains(index) else { return }
+        switch items[index].action {
+        case .none:
+            break
+        case .valueRecording:
+            openScreen(.setValue, selection: recordingEnabled ? 1 : 0)
+        case .sql:
+            sqlReturnToSetItems = true
+            openScreen(.sqlAdjust)
+        case .modeSelect:
+            if !availableModes.isEmpty {
+                openScreen(.modeGenre)
+            }
+        case .panel(let action):
+            pendingAction = action
+            if action == .openRecordings || action == .importPack {
+                // 一覧やファイル選択はシートで開くので、
+                // セットモードは抜けてから実行させる。
+                openScreen(.receive)
+            }
+        }
+    }
+
+    /// ReceiverView が依頼を実行し終えたら呼ぶ。
+    func consumeAction() -> PanelAction? {
+        defer { pendingAction = nil }
+        return pendingAction
+    }
+
+    func setNotice(_ text: String) {
+        notice = text
+        noticeAt = Date()
+    }
+
+    // MARK: - キー入力
+
+    /// FUNC の保持時間の経過と、通知の消去を進める。
+    /// 画面側のタイマーから定期的に呼ばれる。
+    func tick(now: Date) {
+        if funcActive, let at = funcSetAt, now.timeIntervalSince(at) > 5.0 {
+            funcActive = false
+            funcSetAt = nil
+        }
+        if let noticeAt, now.timeIntervalSince(noticeAt) > 4.0 {
+            notice = nil
+            self.noticeAt = nil
+        }
+    }
+
+    private var funcSetAt: Date?
+
+    private func activateFunc() {
+        funcActive = true
+        funcSetAt = Date()
+    }
+
+    private func clearFunc() {
+        funcActive = false
+        funcSetAt = nil
+    }
+
+    /// 選択画面での数字キー（2=上、8=下、4=左、6=右、5=確定、
+    /// 7=戻る、1=抜ける、3/9=ページ送り）
+    private func listDigit(_ digit: Int) {
+        let count = currentRows.count
+        switch digit {
+        case 2, 4:
+            if count > 0 { selectionIndex = max(0, selectionIndex - 1) }
+        case 8, 6:
+            if count > 0 { selectionIndex = min(count - 1, selectionIndex + 1) }
+        case 3:
+            if count > 0 { selectionIndex = max(0, selectionIndex - 5) }
+        case 9:
+            if count > 0 { selectionIndex = min(count - 1, selectionIndex + 5) }
+        case 5:
+            confirmSelection()
+        case 7:
+            goBack()
+        case 1:
+            exitToReceive()
+        default:
+            break
+        }
+    }
+
+    private var isListScreen: Bool {
+        switch screen {
+        case .receive, .sqlAdjust, .mhzAdjust, .memoryFormNumber:
+            return false
+        default:
+            return true
+        }
+    }
+
+    func pressDigit(_ digit: Int) {
+        guard (0...9).contains(digit), !keyLocked else { return }
+        if isEnteringFrequency {
+            entryInvalid = false
+            if entryDotPressed {
+                if entryFractionDigits.count < 6 {
+                    entryFractionDigits.append(String(digit))
+                    if entryFractionDigits.count == 6 {
+                        confirmEntry()
+                    }
+                }
+            } else if entryMHzDigits.count < 4 {
+                entryMHzDigits.append(String(digit))
+            }
+            return
+        }
+        if isListScreen {
+            listDigit(digit)
+            return
+        }
+        guard screen == .receive else { return }
+        // 受信画面: 直接入力を始める。メモリーモードで数字を
+        // 打ったら VFO の入力になる。
+        if operatingMode == .memory {
+            operatingMode = .vfo
+        }
+        startEntry(target: .vfo)
+        entryMHzDigits = String(digit)
+    }
+
+    func pressDigitLong(_ digit: Int) {
+        guard (0...9).contains(digit), !keyLocked else { return }
+        guard screen == .receive, !isEnteringFrequency else { return }
+        if digit == 0 {
+            // 0 長押し: クイックリコール一覧
+            if !quickRecalls.isEmpty {
+                openScreen(.quickRecallList)
+            }
+            return
+        }
+        if funcActive {
+            // FUNC 点灯中の長押し: クイックリコールを登録する
+            quickRecalls[digit] = QuickRecall(
+                frequencyHz: frequencyHz,
+                modeRaw: availableModes.isEmpty ? "" : selectedMode.rawValue,
+                stepHz: effectiveStepHz)
+            saveQuickRecalls()
+            clearFunc()
+            setNotice("クイックリコール \(digit) に登録しました")
+        } else if let recall = quickRecalls[digit] {
+            applyQuickRecall(digit, recall: recall)
+        }
+    }
+
+    private func applyQuickRecall(_ digit: Int, recall: QuickRecall? = nil) {
+        guard let recall = recall ?? quickRecalls[digit] else { return }
+        operatingMode = .vfo
+        vfoFrequencyHz = recall.frequencyHz
+        stepHz = recall.stepHz
+        if let mode = StreamMode(rawValue: recall.modeRaw),
+           mode != selectedMode {
+            onStreamModeRequested?(mode)
+        }
+    }
+
+    /// [SKIP（.）] キー。入力中は小数点、それ以外では入力の開始。
+    /// スキップ登録はスキャン未実装のため持たない。
+    func pressDot() {
+        guard !keyLocked else { return }
+        if isEnteringFrequency {
+            if !entryDotPressed {
+                entryDotPressed = true
+                entryInvalid = false
+            }
+            return
+        }
+        guard screen == .receive else { return }
+        if operatingMode == .memory {
+            operatingMode = .vfo
+        }
+        startEntry(target: .vfo)
+        entryDotPressed = true
+    }
+
+    func pressSet() {
+        guard !keyLocked else { return }
+        if isEnteringFrequency {
+            confirmEntry()
+            return
+        }
+        switch screen {
+        case .receive:
+            if !funcActive {
+                setCategoryIndex = 0
+                openScreen(.setCategory)
+            }
+            // FUNC のあとの SET は F-COUNT で、ドングルでは
+            // 相当する情報が得られないため持たない。
+        case .sqlAdjust:
+            openScreen(sqlReturnToSetItems ? .setItems : .receive)
+        case .mhzAdjust:
+            confirmMHzAdjust()
+            openScreen(.receive)
+        case .memoryFormNumber:
+            openScreen(.memoryForm, selection: 0)
+        default:
+            if isListScreen { confirmSelection() }
+        }
+    }
+
+    /// [SET] 長押し。メモリーモードでは、呼び出し中のチャンネルの
+    /// 情報を VFO へ移す。
+    func pressSetLong() {
+        guard !keyLocked else { return }
+        guard screen == .receive, operatingMode == .memory,
+              let number = currentChannelNumber,
+              let channel = channel(number: number) else { return }
+        vfoFrequencyHz = channel.frequencyHz
+        stepHz = channel.stepHz
+        operatingMode = .vfo
+        currentChannelNumber = nil
+        if let mode = StreamMode(rawValue: channel.modeRaw),
+           mode != selectedMode {
+            onStreamModeRequested?(mode)
+        }
+        setNotice("メモリー \(String(format: "%03d", number)) を VFO に移しました")
+    }
+
+    func pressMode() {
+        guard !keyLocked else { return }
+        guard !isEnteringFrequency else { return }
+        switch screen {
+        case .modeGenre, .modeDetail:
+            // 入ったキーが確定を兼ねる
+            confirmSelection()
+        case .receive:
+            if funcActive {
+                // FUNC のあとの MODE は通信設定（CONFIG）。
+                // 方式ごとの設定値の置き場がまだ無いため持たない。
+                return
+            }
+            guard !availableModes.isEmpty else { return }
+            openScreen(.modeGenre)
+        default:
+            break
+        }
+    }
+
+    func pressStep() {
+        guard !keyLocked else { return }
+        guard !isEnteringFrequency else { return }
+        switch screen {
+        case .stepSelect:
+            confirmSelection()
+        case .receive:
+            if funcActive {
+                // FUNC のあとの STEP: 1MHz ステップ調整
+                clearFunc()
+                openScreen(.mhzAdjust)
+            } else {
+                stepReturnToForm = false
+                let index = Self.stepOptions.firstIndex {
+                    $0.hz == effectiveStepHz
+                } ?? 0
+                openScreen(.stepSelect, selection: index)
+            }
+        default:
+            break
+        }
+    }
+
+    /// [STEP] 長押し: オフセットステップの ON/OFF
+    func pressStepLong() {
+        guard !keyLocked else { return }
+        guard screen == .receive, !isEnteringFrequency else { return }
+        offsetStepOn.toggle()
+    }
+
+    func pressVM() {
+        guard !keyLocked else { return }
+        guard !isEnteringFrequency else { return }
+        switch screen {
+        case .memoryKindSelect:
+            confirmSelection()
+        case .receive:
+            if funcActive {
+                clearFunc()
+                openMemoryForm()
+            } else if operatingMode == .vfo {
+                // メモリー登録が済むまでメモリーモードは動作しない
+                guard let first = memories.first else { return }
+                recallChannel(currentChannelNumber
+                    .flatMap { channel(number: $0) != nil ? $0 : nil }
+                    ?? first.number)
+            } else {
+                operatingMode = .vfo
+            }
+        default:
+            break
+        }
+    }
+
+    /// [V/M] 長押し。メモリーモードでは種類の選択、
+    /// FUNC のあとならクイックメモリー（即登録）。
+    func pressVMLong() {
+        guard !keyLocked else { return }
+        guard screen == .receive, !isEnteringFrequency else { return }
+        if funcActive {
+            clearFunc()
+            guard operatingMode == .vfo else { return }
+            let number = smallestFreeNumber
+            memories.append(MemoryChannel(
+                number: number,
+                frequencyHz: vfoFrequencyHz,
+                modeRaw: availableModes.isEmpty ? "" : selectedMode.rawValue,
+                stepHz: stepHz,
+                name: ""))
+            memories.sort { $0.number < $1.number }
+            saveMemories()
+            setNotice("メモリー \(String(format: "%03d", number)) に登録しました")
+        } else if operatingMode == .memory {
+            openScreen(.memoryKindSelect)
+        }
+    }
+
+    private func openMemoryForm() {
+        if operatingMode == .memory,
+           let number = currentChannelNumber,
+           let channel = channel(number: number) {
+            memoryForm = MemoryForm(
+                isEdit: true,
+                number: number,
+                frequencyHz: channel.frequencyHz,
+                mode: StreamMode(rawValue: channel.modeRaw),
+                stepHz: channel.stepHz,
+                pending: nil)
+        } else {
+            memoryForm = MemoryForm(
+                isEdit: false,
+                number: smallestFreeNumber,
+                frequencyHz: vfoFrequencyHz,
+                mode: availableModes.isEmpty ? nil : selectedMode,
+                stepHz: stepHz,
+                pending: nil)
+        }
+        openScreen(.memoryForm)
+    }
+
+    /// [FUNC] 短押し: FUNC 状態の入り切り
+    func pressFunc() {
+        guard !keyLocked else { return }
+        if funcActive {
+            clearFunc()
+        } else {
+            activateFunc()
+        }
+    }
+
+    /// [FUNC] 長押し: キーロックの入り切り
+    func pressFuncLong() {
+        keyLocked.toggle()
+        if keyLocked {
+            clearFunc()
+        }
+    }
+
+    /// [MONI] を押し始めた。受信画面ではモニター、
+    /// 入力中は取り消し、選択画面では戻る。
+    func pressMoniDown() {
+        if isEnteringFrequency {
+            clearEntry()
+            return
+        }
+        switch screen {
+        case .receive:
+            if keyLocked {
+                monitorHeld = true
+            } else if funcActive {
+                // FUNC のあとの MONI: スケルチ設定
+                clearFunc()
+                sqlReturnToSetItems = false
+                openScreen(.sqlAdjust)
+            } else {
+                monitorHeld = true
+            }
+        case .mhzAdjust:
+            confirmMHzAdjust()
+            openScreen(.receive)
+        case .sqlAdjust:
+            openScreen(sqlReturnToSetItems ? .setItems : .receive)
+        case .memoryFormNumber:
+            openScreen(.memoryForm, selection: 0)
+        default:
+            if isListScreen { goBack() }
+        }
+    }
+
+    /// [MONI] を離した。モニターを終える。
+    func pressMoniUp() {
+        monitorHeld = false
+    }
+
+    // MARK: - ダイヤル（タッチでの置き換え先から呼ばれる）
+
+    /// 上ダイヤル相当。プラスが時計回り。
+    func dial(_ clicks: Int) {
+        guard clicks != 0, !keyLocked, !isEnteringFrequency else { return }
+        switch screen {
+        case .receive:
+            if operatingMode == .vfo {
+                let factor = funcActive ? 10.0 : 1.0
+                let next = vfoFrequencyHz + Double(clicks) * stepHz * factor
+                vfoFrequencyHz = min(max(next, 18_000_000), 1_160_000_000)
+            } else {
+                moveChannel(by: clicks * (funcActive ? 10 : 1))
+            }
+        case .sqlAdjust:
+            sqlLevel = min(max(sqlLevel + clicks, 0), 32)
+            saveSettings()
+        case .mhzAdjust:
+            let next = vfoFrequencyHz + Double(clicks) * 1_000_000
+            vfoFrequencyHz = min(max(next, 18_000_000), 1_160_000_000)
+        case .memoryFormNumber:
+            if let form = memoryForm {
+                memoryForm?.number = min(max(form.number + clicks, 1), 999)
+            }
+        default:
+            if isListScreen {
+                let count = currentRows.count
+                if count > 0 {
+                    selectionIndex = min(max(selectionIndex + clicks, 0), count - 1)
+                }
+            }
+        }
+    }
+
+    private func moveChannel(by delta: Int) {
+        guard !memories.isEmpty else { return }
+        let numbers = memories.map(\.number)
+        let current = currentChannelNumber.flatMap {
+            numbers.firstIndex(of: $0)
+        } ?? 0
+        var next = (current + delta) % numbers.count
+        if next < 0 { next += numbers.count }
+        recallChannel(numbers[next])
+    }
+
+    // MARK: - 1MHz ステップ調整
+
+    private func confirmMHzAdjust() {
+        // 調整はダイヤルの時点で周波数へ反映済み。確定は画面を
+        // 閉じるだけ（実機では MONI で確定する作法）。
+    }
+
+    // MARK: - 保存（アプリ内の設定とメモリー）
+
+    private static let memoriesKey = "k10dongle.memories.v1"
+    private static let quickRecallsKey = "k10dongle.quickrecalls.v1"
+    private static let recordingKey = "k10dongle.recordingEnabled.v1"
+    private static let sqlKey = "k10dongle.sqlLevel.v1"
+
+    init() {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: Self.memoriesKey),
+           let decoded = try? JSONDecoder().decode([MemoryChannel].self, from: data) {
+            memories = decoded.sorted { $0.number < $1.number }
+        }
+        if let data = defaults.data(forKey: Self.quickRecallsKey),
+           let decoded = try? JSONDecoder().decode([Int: QuickRecall].self, from: data) {
+            quickRecalls = decoded
+        }
+        if defaults.object(forKey: Self.recordingKey) != nil {
+            recordingEnabled = defaults.bool(forKey: Self.recordingKey)
+        }
+        if defaults.object(forKey: Self.sqlKey) != nil {
+            sqlLevel = min(max(defaults.integer(forKey: Self.sqlKey), 0), 32)
+        }
+    }
+
+    private func saveMemories() {
+        if let data = try? JSONEncoder().encode(memories) {
+            UserDefaults.standard.set(data, forKey: Self.memoriesKey)
+        }
+    }
+
+    private func saveQuickRecalls() {
+        if let data = try? JSONEncoder().encode(quickRecalls) {
+            UserDefaults.standard.set(data, forKey: Self.quickRecallsKey)
+        }
+    }
+
+    private func saveSettings() {
+        UserDefaults.standard.set(recordingEnabled, forKey: Self.recordingKey)
+        UserDefaults.standard.set(sqlLevel, forKey: Self.sqlKey)
     }
 }

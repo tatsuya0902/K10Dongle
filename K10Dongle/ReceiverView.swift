@@ -1,13 +1,19 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// DJ-X100 などハンディ受信機の前面パネルに寄せたメイン画面。
-/// カードの積み重ねではなく、1枚のパネルとして組む。
-/// 並びは「表示部 → 機能キー → 情報表示欄 → キー部（テンキー）」。
-/// 画面の高さの余りは情報表示欄が伸びて受け持つので、空白はできない。
+/// DJ-X100 の前面パネルに倣ったメイン画面。
 ///
-/// 余白と角丸の基準:
-/// - 外側の余白 16、節の間隔 12、キーの間隔 8
-/// - 角丸はパネル 16、表示部 10、キー 10 でそろえる
+/// 構成は実機にそろえる: 左端に側面キー（MONI、FUNC）の縦長キー、
+/// その右に表示部（LCD 320×240 の基本表示の再現）と
+/// 4列×4行のキー部。表示部の右端には上ダイヤルの置き換えとして
+/// 縦ドラッグの領域を置く。SCAN の位置は、スキャンの実装方式が
+/// 決まるまで空きにする（押しても動かないキーは置かない）。
+///
+/// 操作の状態と遷移は ReceiverState が持ち、この画面は状態を
+/// 描いてキーの入力を渡すだけにする。設定類は前面に出さず、
+/// [SET] キーから入るセットモード（表示部の中に階層で描く）に
+/// 集約する。録音データの一覧と方式データの読み込みは、
+/// セットモードの項目からシートとファイル選択で開く。
 struct ReceiverView: View {
     @EnvironmentObject private var bleManager: BLEManager
     @EnvironmentObject private var receiverState: ReceiverState
@@ -15,161 +21,369 @@ struct ReceiverView: View {
     @EnvironmentObject private var streamController: StreamController
     @EnvironmentObject private var streamReceiver: StreamReceiver
     @ObservedObject var recorder: SessionRecorder
-    var onShowSessions: () -> Void
+    @State private var showingRecordings = false
+    @State private var importingPack = false
 
-    // パネルの色。前面パネルらしく、画面全体で固定の濃色にする。
     private let bodyColor = Color(red: 0.07, green: 0.07, blue: 0.08)
-    private let displayColor = Color(red: 0.10, green: 0.11, blue: 0.12)
     private let keyColor = Color(red: 0.16, green: 0.16, blue: 0.18)
     private let selectedKeyColor = Color(red: 0.16, green: 0.36, blue: 0.55)
-    private let entryColor = Color(red: 1.0, green: 0.72, blue: 0.25)
+    private let lcdBackground = Color(red: 0.02, green: 0.02, blue: 0.03)
+
+    private let tickTimer = Timer.publish(
+        every: 0.5, on: .main, in: .common).autoconnect()
 
     var body: some View {
         ZStack {
             bodyColor.ignoresSafeArea()
-            VStack(spacing: 12) {
-                displaySection
-                functionKeyRow
-                infoSection
-                keypadSection
+            HStack(alignment: .top, spacing: 10) {
+                sideKeyColumn
+                VStack(spacing: 10) {
+                    lcdSection
+                    keypadSection
+                }
             }
-            .padding(16)
+            .padding(14)
+        }
+        .sheet(isPresented: $showingRecordings) {
+            SessionListView(recorder: recorder)
+        }
+        .fileImporter(
+            isPresented: $importingPack,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                packStore.importPack(from: url)
+            }
+            updateSettingsContext()
+        }
+        .onReceive(tickTimer) { now in
+            receiverState.tick(now: now)
+        }
+        .onAppear {
+            updateSettingsContext()
+        }
+        .onChange(of: bleManager.connectionState) { _, _ in
+            updateSettingsContext()
+        }
+        .onChange(of: streamController.isStreaming) { _, _ in
+            updateSettingsContext()
+        }
+        .onChange(of: recorder.isRecording) { _, _ in
+            updateSettingsContext()
+        }
+        .onChange(of: showingRecordings) { _, showing in
+            if !showing { updateSettingsContext() }
+        }
+        .onChange(of: receiverState.pendingAction) { _, action in
+            guard let action else { return }
+            execute(action)
+            receiverState.consumeAction()
         }
     }
 
-    // MARK: - 表示部
+    // MARK: - セットモードの項目の実行
 
-    private var displaySection: some View {
-        VStack(spacing: 8) {
-            // 状態行: 接続状態と方式名（方式名は読み込まれているときだけ出す）
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(connectionColor)
-                    .frame(width: 9, height: 9)
-                Text(bleManager.connectionState.label)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                Spacer()
-                if let modeName {
-                    Text(modeName)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color(white: 0.65))
+    private func execute(_ action: PanelAction) {
+        switch action {
+        case .openRecordings:
+            showingRecordings = true
+        case .importPack:
+            importingPack = true
+        case .toggleConnection:
+            switch bleManager.connectionState {
+            case .idle, .bluetoothUnavailable:
+                bleManager.startScan()
+            case .scanning:
+                bleManager.stopScan()
+            default:
+                bleManager.disconnect()
+            }
+        case .toggleStreaming:
+            if streamController.wantsStreaming || streamController.isStreaming {
+                streamController.stopStreaming()
+            } else {
+                streamController.startStreaming()
+            }
+        case .toggleManualRecording:
+            if recorder.isRecording {
+                if streamReceiver.triggerInSegment {
+                    streamReceiver.disarmTrigger()
+                } else {
+                    recorder.stop()
+                }
+            } else {
+                if streamReceiver.triggerArmed {
+                    streamReceiver.disarmTrigger()
+                }
+                try? recorder.start(
+                    modeName: packStore.effectiveDisplayName,
+                    frequencyHz: receiverState.frequencyHz,
+                    modeId: packStore.effectiveModeId,
+                    symbolRateHz: packStore.currentPack?.symbolRateHz,
+                    recordSymbolDetail: packStore.selectedMode == .t98
+                        && packStore.currentPack?.t98 != nil)
+            }
+        case .releaseDongleMode:
+            streamController.releaseDongleMode()
+            receiverState.setNotice("ドングル解除を送りました")
+        }
+        updateSettingsContext()
+    }
+
+    private func updateSettingsContext() {
+        receiverState.settingsContext = PanelSettingsContext(
+            connected: bleManager.connectionState == .subscribed,
+            connectionLabel: bleManager.connectionState.label,
+            streaming: streamController.isStreaming
+                || streamController.wantsStreaming,
+            manualRecording: recorder.isRecording
+                && recorder.currentRecordKind == "manual",
+            packName: packStore.currentPack?.displayName,
+            recordingsCount: SessionStore.list().count)
+    }
+
+    // MARK: - 側面キー（MONI、FUNC）
+
+    private var sideKeyColumn: some View {
+        VStack(spacing: 10) {
+            PanelKey(
+                title: "MONI",
+                subtitle: "SQL",
+                height: 120,
+                isActive: receiverState.monitorHeld,
+                onPressDown: { receiverState.pressMoniDown() },
+                onPressUp: { receiverState.pressMoniUp() }
+            )
+            PanelKey(
+                title: "FUNC",
+                subtitle: "LOCK",
+                height: 120,
+                isActive: receiverState.funcActive || receiverState.keyLocked,
+                onTap: { receiverState.pressFunc() },
+                onLongPress: { receiverState.pressFuncLong() }
+            )
+            Spacer()
+        }
+        .frame(width: 44)
+    }
+
+    // MARK: - 表示部（LCD）
+
+    private var lcdSection: some View {
+        ZStack(alignment: .trailing) {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(lcdBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color(white: 0.3), lineWidth: 1))
+            Group {
+                if receiverState.screen == .receive
+                    && !receiverState.isEnteringFrequency {
+                    receiveDisplay
+                } else if receiverState.isEnteringFrequency {
+                    entryDisplay
+                } else {
+                    listDisplay
                 }
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .padding(.trailing, 30)
+            dialStrip
+        }
+        .aspectRatio(4.0 / 3.0, contentMode: .fit)
+    }
 
-            // 同調の出どころと RSSI
-            HStack {
-                Text(tuningLabel)
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(.white)
-                Spacer()
-                Text(rssiText)
-                    .font(.subheadline)
-                    .foregroundStyle(Color(white: 0.65))
-            }
+    /// 上ダイヤルの置き換え。表示部右端の縦ドラッグ領域。
+    /// 上下のドラッグ量に応じてクリック相当の変化を発生させる。
+    private var dialStrip: some View {
+        VStack(spacing: 2) {
+            Image(systemName: "chevron.up")
+                .font(.system(size: 11, weight: .bold))
+            Text("DIAL")
+                .font(.system(size: 8, weight: .semibold))
+                .rotationEffect(.degrees(90))
+                .frame(width: 10, height: 34)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 11, weight: .bold))
+        }
+        .foregroundStyle(Color(white: 0.55))
+        .frame(width: 30)
+        .frame(maxHeight: .infinity)
+        .background(Color(white: 0.10))
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 4)
+                .onChanged { value in
+                    dialDragChanged(value.translation.height)
+                }
+                .onEnded { _ in dialDragRemainder = 0 }
+        )
+        .onTapGesture { receiverState.dial(1) }
+    }
 
-            // 周波数。入力中は入力中の数字を琥珀色で出す
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Spacer()
-                Text(receiverState.isEnteringFrequency ? receiverState.entryText : receiverState.frequencyText)
-                    .font(.system(size: 52, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(receiverState.isEnteringFrequency ? entryColor : .white)
-                    .minimumScaleFactor(0.6)
-                    .lineLimit(1)
-                Text("MHz")
-                    .font(.headline)
-                    .foregroundStyle(Color(white: 0.65))
-            }
+    @State private var dialDragRemainder: CGFloat = 0
 
-            // Sメーター
+    private func dialDragChanged(_ translation: CGFloat) {
+        // ドラッグの累積からクリック数を出す。上方向が時計回り。
+        let total = -translation
+        let clicks = Int((total - dialDragRemainder) / 26)
+        if clicks != 0 {
+            dialDragRemainder += CGFloat(clicks) * 26
+            receiverState.dial(clicks)
+        }
+    }
+
+    // 基本表示
+    private var receiveDisplay: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // 最上段: 運用モード、FUNC、ロック、接続状態
             HStack(spacing: 8) {
-                Text("S")
-                    .font(.subheadline.weight(.bold))
+                Text(receiverState.operatingMode == .memory ? "MEM" : "VFO")
+                    .font(.system(size: 17, weight: .bold, design: .monospaced))
                     .foregroundStyle(.white)
-                HStack(spacing: 3) {
+                    .padding(.horizontal, 5)
+                    .overlay(Rectangle().stroke(Color.white, lineWidth: 1))
+                if receiverState.funcActive {
+                    Text("FUNC")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 4)
+                        .background(Color.white)
+                }
+                if receiverState.keyLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white)
+                }
+                Spacer()
+                // 実機のバッテリーアイコンの位置に、接続状態を出す
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(connectionColor)
+                        .frame(width: 8, height: 8)
+                    Text(bleManager.connectionState == .subscribed ? "BLE" : "---")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white)
+                }
+            }
+            // MODE / STEP の行
+            HStack(spacing: 14) {
+                HStack(spacing: 6) {
+                    Text("MODE")
+                        .lcdLabel()
+                    Text(receiverState.modeDisplayName)
+                        .font(.system(size: 16, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white)
+                }
+                HStack(spacing: 6) {
+                    Text("STEP")
+                        .lcdLabel()
+                    Text(ReceiverState.stepText(receiverState.effectiveStepHz))
+                        .font(.system(size: 16, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white)
+                }
+                if receiverState.offsetStepOn {
+                    Text("OFFSET STEP")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white)
+                }
+                Spacer()
+                if receiverState.operatingMode == .memory,
+                   let number = receiverState.currentChannelNumber {
+                    Text(String(format: "%03d", number))
+                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white)
+                }
+            }
+            // ネーム表示（メモリーネーム）
+            Text(receiverState.currentMemoryName ?? " ")
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(Color(white: 0.75))
+                .lineLimit(1)
+            // 周波数表示
+            frequencyRow(hz: receiverState.frequencyHz)
+            // BUSY と S メーター
+            HStack(spacing: 10) {
+                busyIndicator
+                HStack(spacing: 2) {
                     ForEach(0..<12, id: \.self) { index in
-                        RoundedRectangle(cornerRadius: 2)
+                        Rectangle()
                             .fill(segmentColor(index))
-                            .frame(height: 12)
+                            .frame(width: 9, height: 11)
                     }
                 }
+                Spacer()
             }
-
-            // 受信・保存と直接入力の状態行（バイト数などの数値は情報表示欄へ出す）
-            if streamController.isStreaming || recorder.isRecording
-                || streamReceiver.triggerArmed || receiverState.isEnteringFrequency {
-                HStack(spacing: 8) {
-                    if streamController.isStreaming {
-                        Circle()
-                            .fill(Color.green)
-                            .frame(width: 8, height: 8)
-                        Text("受信中")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.green)
-                    }
-                    if recorder.isRecording {
-                        Circle()
-                            .fill(Color.red)
-                            .frame(width: 8, height: 8)
-                        Text("保存中")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.red)
-                    }
-                    if streamReceiver.triggerArmed && !streamReceiver.triggerInSegment {
-                        Circle()
-                            .fill(Color.orange)
-                            .frame(width: 8, height: 8)
-                        Text("トリガー待機")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.orange)
-                    }
-                    Spacer()
-                    if receiverState.isEnteringFrequency {
-                        Text("ENT: 確定 / CLR: 消去")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(entryColor)
-                    }
+            Spacer(minLength: 0)
+            // 左下: 状態・信号情報
+            HStack(spacing: 8) {
+                Text(statusLine)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Color(white: 0.8))
+                    .lineLimit(1)
+                Spacer()
+                if streamReceiver.framesReceived > 0 {
+                    Text("枠 \(streamReceiver.framesReceived) 欠け \(streamReceiver.bleLostFrames) CRC \(streamReceiver.crcFailures)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(Color(white: 0.55))
+                        .lineLimit(1)
                 }
             }
         }
-        .padding(12)
-        .background(displayColor, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color(white: 0.25), lineWidth: 1))
     }
 
-    private var tuningLabel: String {
-        switch receiverState.tuningSource {
-        case .vfo:
-            return "VFO"
-        case .memory:
-            return String(format: "MEM %03d", receiverState.memoryChannel)
+    private func frequencyRow(hz: Double) -> some View {
+        let parts = ReceiverState.frequencyParts(hz)
+        return HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Spacer()
+            Text(parts.integer)
+                .font(.system(size: 44, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white)
+            Text(".")
+                .font(.system(size: 44, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white)
+            Text(parts.fractionHigh)
+                .font(.system(size: 44, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white)
+            Text(parts.fractionLow)
+                .font(.system(size: 26, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white)
+            Text("MHz")
+                .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white)
         }
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
     }
 
-    private var modeName: String? {
-        packStore.effectiveDisplayName
-    }
-
-    private var rssiText: String {
-        if let rssi = bleManager.lastRSSI {
-            return "\(rssi) dBm"
+    private var busyIndicator: some View {
+        Group {
+            if streamReceiver.syncLocked {
+                Text("BUSY")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 4)
+                    .background(Color.white)
+            } else {
+                Text("BUSY")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(streamReceiver.signalPresent
+                        ? .white : Color(white: 0.45))
+                    .padding(.horizontal, 4)
+                    .overlay(Rectangle().stroke(
+                        streamReceiver.signalPresent
+                            ? Color.white : Color(white: 0.45),
+                        lineWidth: 1))
+            }
         }
-        return "-- dBm"
     }
 
     private func segmentColor(_ index: Int) -> Color {
-        // 仮表示: RSSI を -100〜-40 dBm で線形に割り当てる。実値の換算は後段で差し替える。
-        let level: Double
-        if let rssi = bleManager.lastRSSI {
-            level = min(max((Double(rssi) + 100) / 60, 0), 1)
-        } else {
-            level = 0
-        }
         let threshold = Double(index + 1) / 12.0
-        guard level >= threshold else { return Color(white: 0.22) }
-        return index >= 9 ? .red : .green
+        return streamReceiver.signalLevel >= threshold
+            ? .white : Color(white: 0.25)
     }
 
     private var connectionColor: Color {
@@ -180,287 +394,365 @@ struct ReceiverView: View {
         }
     }
 
-    // MARK: - 機能キー（表示部の下の1段）
-
-    private var functionKeyRow: some View {
-        HStack(spacing: 8) {
-            functionKey(title: connectionKeyTitle) {
-                switch bleManager.connectionState {
-                case .idle, .bluetoothUnavailable:
-                    bleManager.startScan()
-                case .scanning:
-                    bleManager.stopScan()
-                default:
-                    bleManager.disconnect()
-                }
-            }
-            // 本体からのシンボル列の流しの開始・停止。
-            // 接続キー（機器を探す操作）とは役割が違うので、文言を分ける。
-            functionKey(
-                title: streamController.wantsStreaming || streamController.isStreaming
-                    ? "受信停止" : "受信開始",
-                isEnabled: bleManager.connectionState == .subscribed
-            ) {
-                if streamController.wantsStreaming || streamController.isStreaming {
-                    streamController.stopStreaming()
-                } else {
-                    streamController.startStreaming()
-                }
-            }
-            functionKey(title: recorder.isRecording ? "保存停止" : "保存開始") {
-                if recorder.isRecording {
-                    // トリガー保存のセッションを開いている最中は、
-                    // 閉じて待機もやめる。
-                    if streamReceiver.triggerInSegment {
-                        streamReceiver.disarmTrigger()
-                    } else {
-                        recorder.stop()
-                    }
-                } else {
-                    // 手動の保存を始めるときは、トリガーの待機を
-                    // やめて手動（全部録る）を優先する。
-                    if streamReceiver.triggerArmed {
-                        streamReceiver.disarmTrigger()
-                    }
-                    try? recorder.start(
-                        modeName: packStore.effectiveDisplayName,
-                        frequencyHz: receiverState.frequencyHz,
-                        modeId: packStore.effectiveModeId,
-                        symbolRateHz: packStore.currentPack?.symbolRateHz,
-                        recordSymbolDetail: packStore.selectedMode == .t98
-                            && packStore.currentPack?.t98 != nil)
-                }
-            }
-            // 信号トリガー保存の待機の入り切り。同期語が一致したら
-            // 自動で保存が始まり、途絶えたら閉じる。方式データが
-            // 無いときと、手動の保存中は押せない。
-            functionKey(
-                title: "トリガー",
-                isEnabled: packStore.currentPack != nil
-                    && !(recorder.isRecording && !streamReceiver.triggerInSegment),
-                isSelected: streamReceiver.triggerArmed
-            ) {
-                if streamReceiver.triggerArmed {
-                    streamReceiver.disarmTrigger()
-                } else {
-                    streamReceiver.armTrigger()
-                }
-            }
-            functionKey(title: "セッション") { onShowSessions() }
+    /// 左下の状態・信号情報の行。通知、録音、トリガー、受信の
+    /// 順に優先して出す。
+    private var statusLine: String {
+        if let notice = receiverState.notice {
+            return notice
         }
+        var parts: [String] = []
+        if recorder.isRecording {
+            parts.append(recorder.currentRecordKind == "signal" ? "●自動録音中" : "●録音中")
+        } else if streamReceiver.triggerArmed {
+            parts.append("トリガー待機")
+        }
+        if streamController.isStreaming {
+            parts.append("受信中")
+        }
+        if receiverState.monitorHeld {
+            parts.append("MONI")
+        }
+        if receiverState.operatingMode == .memory {
+            parts.append("SQL \(receiverState.sqlLevel)")
+        }
+        return parts.isEmpty ? " " : parts.joined(separator: " ")
     }
 
-    private var connectionKeyTitle: String {
-        switch bleManager.connectionState {
-        case .idle, .bluetoothUnavailable: return "スキャン"
-        case .scanning: return "停止"
-        default: return "切断"
-        }
-    }
-
-    private func functionKey(
-        title: String,
-        isEnabled: Bool = true,
-        isSelected: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                .minimumScaleFactor(0.7)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .frame(height: 40)
-        }
-        .buttonStyle(PanelKeyStyle(background: isSelected ? selectedKeyColor : keyColor))
-        .disabled(!isEnabled)
-        .opacity(isEnabled ? 1 : 0.45)
-    }
-
-    // MARK: - 情報表示欄（表示部の続き。残りの高さはここが受け持つ）
-
-    /// 受信に関する情報を出す欄。方式の詳細、接続の詳細、本体の取り込み状態
-    /// （種別723の応答から）、受信・保存のバイト数と、シンボル列を受けている
-    /// 間はその受け具合（受信枠、欠け、取りこぼし、CRC不一致）を出す。
-    /// 将来は復号で得た情報（ID やコールサインなど）もここの行として増える前提で、
-    /// 行を上から積む形にしてある。画面の高さの余りはこの欄が伸びて受け、
-    /// 小さい画面では縮むので、空白やはみ出しは出ない。
-    private var infoSection: some View {
+    // 直接入力中の表示
+    private var entryDisplay: some View {
         VStack(alignment: .leading, spacing: 6) {
-            infoRow(label: "方式", value: modeName ?? "未設定")
-            // 方式データに T61 と T98 の両方の節があるときだけ、
-            // 流すモードの切り替えを出す。節が1つしか無いときは
-            // そのモードに固定で、切り替えは出さない。
-            if packStore.availableModes.count > 1 {
+            HStack(spacing: 8) {
+                Text(receiverState.entryTargetIsForm ? "メモリー書込" : "VFO")
+                    .font(.system(size: 15, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+                Spacer()
+                Text("周波数入力")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(Color(white: 0.7))
+            }
+            Spacer()
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Spacer()
+                Text(receiverState.entryMHzDigits.isEmpty
+                    ? "0" : receiverState.entryMHzDigits)
+                    .font(.system(size: 44, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+                Text(".")
+                    .font(.system(size: 44, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(receiverState.entryDotPressed
+                        ? .white : Color(white: 0.4))
+                Text(entryFractionDisplay)
+                    .font(.system(size: 44, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+                Text("MHz")
+                    .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            Spacer()
+            Text(receiverState.entryInvalid
+                ? "受信できない周波数です"
+                : "SET: 確定 / MONI: 取り消し")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(receiverState.entryInvalid
+                    ? Color(red: 1.0, green: 0.45, blue: 0.45)
+                    : Color(white: 0.8))
+        }
+    }
+
+    /// 入力中の小数部。打った桁の後ろは "-" で示す。
+    private var entryFractionDisplay: String {
+        let typed = receiverState.entryFractionDigits
+        return typed + String(repeating: "-", count: max(0, 6 - typed.count))
+    }
+
+    // 選択画面・セットモードの表示
+    private var listDisplay: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Text(screenTitle)
+                    .font(.system(size: 15, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+                if receiverState.funcActive {
+                    Text("FUNC")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 3)
+                        .background(Color.white)
+                }
+                Spacer()
+                Text(screenHint)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(Color(white: 0.6))
+            }
+            Rectangle()
+                .fill(Color(white: 0.35))
+                .frame(height: 1)
+            if receiverState.screen == .sqlAdjust {
+                sqlDisplay
+            } else if receiverState.screen == .mhzAdjust {
+                mhzDisplay
+            } else if receiverState.screen == .memoryFormNumber {
+                numberDisplay
+            } else {
+                rowsDisplay
+            }
+            Spacer(minLength: 0)
+            if let notice = receiverState.notice {
+                Text(notice)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Color(white: 0.8))
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private var rowsDisplay: some View {
+        let rows = receiverState.currentRows
+        let selection = receiverState.selectionIndex
+        // 表示できる行数に合わせて、選択行が見える範囲を出す
+        let visibleCount = 6
+        let start = min(max(0, selection - visibleCount + 1),
+                        max(0, rows.count - visibleCount))
+        return VStack(alignment: .leading, spacing: 5) {
+            if rows.isEmpty {
+                Text("（なし）")
+                    .font(.system(size: 14, design: .monospaced))
+                    .foregroundStyle(Color(white: 0.6))
+            }
+            ForEach(Array(rows.enumerated()).dropFirst(start).prefix(visibleCount),
+                    id: \.offset) { index, row in
                 HStack(spacing: 8) {
-                    Text("モード")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color(white: 0.55))
-                        .frame(width: 72, alignment: .leading)
-                    Picker("モード", selection: modeSelectionBinding) {
-                        ForEach(packStore.availableModes, id: \.self) { mode in
-                            Text(mode.shortName).tag(mode)
-                        }
+                    Text(index == selection ? ">" : " ")
+                        .font(.system(size: 15, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                    Text(row.title)
+                        .font(.system(size: 15, design: .monospaced))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    if let detail = row.detail {
+                        Text(detail)
+                            .font(.system(size: 13, design: .monospaced))
+                            .foregroundStyle(Color(white: 0.75))
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
                 }
             }
-            if let pack = packStore.currentPack {
-                infoRow(label: "取り込み", value: "\(pack.captureRateHz) Hz")
-                infoRow(label: "チャンネル幅", value: "\(pack.channelWidthHz) Hz")
-                infoRow(label: "シンボル", value: "\(pack.symbolRateHz) Hz")
-            }
-            infoRow(label: "接続", value: connectionDetailText)
-            if streamController.lastStatusFlag != nil || streamController.wantsStreaming
-                || streamController.isStreaming {
-                infoRow(label: "本体", value: deviceStateText)
-            }
-            infoRow(label: "受信", value: "\(bleManager.receivedByteCount) byte")
-            infoRow(label: "保存", value: "\(recorder.recordedByteCount) byte")
-            if streamReceiver.triggerArmed {
-                infoRow(label: "トリガー",
-                        value: streamReceiver.triggerInSegment ? "保存中" : "待機中")
-            }
-            if streamReceiver.framesReceived > 0 || streamController.isStreaming
-                || streamController.wantsStreaming {
-                infoRow(label: "受信枠", value: "\(streamReceiver.framesReceived) 枠")
-                infoRow(label: "シンボル", value: "\(streamReceiver.totalSymbols)")
-                infoRow(label: "枠の欠け", value: "\(streamReceiver.bleLostFrames) 枠")
-                infoRow(label: "取りこぼし", value: "\(streamReceiver.deviceDroppedSymbols)")
-                infoRow(label: "CRC不一致", value: "\(streamReceiver.crcFailures) 件")
-            }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(displayColor, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color(white: 0.25), lineWidth: 1))
     }
 
-    /// モード切り替えの Picker 用。選ぶ操作は ParameterPackStore
-    /// 側で検証する（選べないモードは無視される）。
-    private var modeSelectionBinding: Binding<StreamMode> {
-        Binding(
-            get: { packStore.selectedMode },
-            set: { packStore.selectMode($0) })
-    }
-
-    private func infoRow(label: String, value: String) -> some View {
-        HStack(spacing: 8) {
-            Text(label)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Color(white: 0.55))
-                .frame(width: 72, alignment: .leading)
-            Text(value)
-                .font(.caption.monospaced())
+    private var sqlDisplay: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("SQL \(receiverState.sqlLevel)")
+                .font(.system(size: 22, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.white)
-                .lineLimit(1)
-            Spacer()
+            HStack(spacing: 2) {
+                ForEach(0..<16, id: \.self) { index in
+                    Rectangle()
+                        .fill(receiverState.sqlLevel * 16 / 33 > index
+                            ? Color.white : Color(white: 0.25))
+                        .frame(height: 12)
+                }
+            }
+            Text("ダイヤルで調整 / MONI: 戻る")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(Color(white: 0.7))
         }
     }
 
-    /// 種別723の応答フラグから見た、本体の取り込み状態。
-    private var deviceStateText: String {
-        guard let flag = streamController.lastStatusFlag else { return "未確認" }
-        return flag != 0 ? "取り込み中" : "停止中"
-    }
-
-    private var connectionDetailText: String {
-        if let rssi = bleManager.lastRSSI {
-            return "\(bleManager.connectionState.label)（\(rssi) dBm）"
+    private var mhzDisplay: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("1MHz ステップ")
+                .font(.system(size: 14, design: .monospaced))
+                .foregroundStyle(Color(white: 0.8))
+            frequencyRow(hz: receiverState.vfoFrequencyHz)
+            Text("ダイヤルで調整 / MONI: 確定")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(Color(white: 0.7))
         }
-        return bleManager.connectionState.label
     }
 
-    // MARK: - キー部（テンキー）
+    private var numberDisplay: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("メモリー番号")
+                .font(.system(size: 14, design: .monospaced))
+                .foregroundStyle(Color(white: 0.8))
+            Text(String(format: "%03d", receiverState.memoryForm?.number ?? 0))
+                .font(.system(size: 40, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white)
+            Text("ダイヤルで変更 / SET: 戻る")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(Color(white: 0.7))
+        }
+    }
+
+    private var screenTitle: String {
+        switch receiverState.screen {
+        case .receive: return ""
+        case .modeGenre: return "MODE"
+        case .modeDetail: return "MODE"
+        case .stepSelect: return "STEP"
+        case .memoryKindSelect: return "メモリー"
+        case .memoryForm:
+            return receiverState.memoryForm?.isEdit == true ? "EDIT" : "WRITE"
+        case .memoryFormNumber: return "WRITE"
+        case .memoryFormConfirm:
+            return receiverState.memoryForm?.pending == .delete ? "削除" : "書込"
+        case .setCategory, .setItems, .setValue: return "SETTING"
+        case .sqlAdjust: return "スケルチ"
+        case .mhzAdjust: return "MHz"
+        case .quickRecallList: return "クイックリコール"
+        }
+    }
+
+    private var screenHint: String {
+        switch receiverState.screen {
+        case .setCategory, .setItems, .setValue:
+            return "SET: 進む / MONI: 戻る"
+        default:
+            return "MONI: 戻る"
+        }
+    }
+
+    // MARK: - キー部（4列×4行）
 
     private var keypadSection: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
-                modeKey(title: "VFO", source: .vfo)
-                modeKey(title: "MEM", source: .memory)
-                padKey(title: "CH-", sublabel: nil) { changeChannel(by: -1) }
-                padKey(title: "CH+", sublabel: nil) { changeChannel(by: 1) }
-            }
-            ForEach([[1, 2, 3], [4, 5, 6], [7, 8, 9]], id: \.self) { row in
-                HStack(spacing: 8) {
-                    ForEach(row, id: \.self) { digit in
-                        padKey(title: "\(digit)", sublabel: nil) {
-                            receiverState.inputDigit(digit)
-                        }
-                    }
+                digitKey(1)
+                digitKey(2)
+                digitKey(3)
+                PanelKey(title: "MODE", subtitle: "CONFIG",
+                         background: keyBackground) {
+                    receiverState.pressMode()
                 }
             }
             HStack(spacing: 8) {
-                // CLR: 短押しで1文字消し、長押しで入力の取り消し
-                padKey(title: "CLR", sublabel: "消去") {
-                    receiverState.deleteEntryDigit()
+                digitKey(4)
+                digitKey(5)
+                digitKey(6)
+                PanelKey(title: "STEP", subtitle: "MHz",
+                         background: keyBackground) {
+                    receiverState.pressStep()
+                } onLongPress: {
+                    receiverState.pressStepLong()
                 }
-                .simultaneousGesture(
-                    LongPressGesture().onEnded { _ in receiverState.cancelEntry() })
-                padKey(title: "0", sublabel: nil) {
-                    receiverState.inputDigit(0)
+            }
+            HStack(spacing: 8) {
+                digitKey(7)
+                digitKey(8)
+                digitKey(9)
+                PanelKey(
+                    title: "V/M", subtitle: "MW",
+                    background: receiverState.operatingMode == .memory
+                        ? selectedKeyColor : keyBackground
+                ) {
+                    receiverState.pressVM()
+                } onLongPress: {
+                    receiverState.pressVMLong()
                 }
-                padKey(title: "ENT", sublabel: "確定", background: selectedKeyColor) {
-                    receiverState.commitEntry()
+            }
+            HStack(spacing: 8) {
+                digitKey(0)
+                PanelKey(title: "SKIP", subtitle: ".",
+                         background: keyBackground) {
+                    receiverState.pressDot()
                 }
+                PanelKey(title: "SET", subtitle: "✓",
+                         background: keyBackground) {
+                    receiverState.pressSet()
+                } onLongPress: {
+                    receiverState.pressSetLong()
+                }
+                // SCAN は置かない。スキャンの実装方式が決まるまで
+                // 空きにし、他のキーで埋めない。
+                Color.clear
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 54)
             }
         }
     }
 
-    private func modeKey(title: String, source: ReceiverState.TuningSource) -> some View {
-        padKey(
-            title: title,
-            sublabel: nil,
-            background: receiverState.tuningSource == source ? selectedKeyColor : keyColor
-        ) {
-            receiverState.tuningSource = source
-        }
-    }
+    private var keyBackground: Color { keyColor }
 
-    private func changeChannel(by delta: Int) {
-        receiverState.tuningSource = .memory
-        receiverState.memoryChannel = min(max(receiverState.memoryChannel + delta, 1), 99)
-    }
-
-    private func padKey(
-        title: String,
-        sublabel: String?,
-        background: Color? = nil,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            VStack(spacing: 1) {
-                Text(title)
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                if let sublabel {
-                    Text(sublabel)
-                        .font(.caption2)
-                        .foregroundStyle(Color(white: 0.7))
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 54)
-        }
-        .buttonStyle(PanelKeyStyle(background: background ?? keyColor))
+    private func digitKey(_ digit: Int) -> some View {
+        PanelKey(
+            title: "\(digit)",
+            background: keyBackground,
+            onTap: { receiverState.pressDigit(digit) },
+            onLongPress: { receiverState.pressDigitLong(digit) }
+        )
     }
 }
 
-/// 前面パネルのキーの見た目。角丸 10 でそろえ、押した間だけ暗くする。
-private struct PanelKeyStyle: ButtonStyle {
-    var background: Color
+/// LCD の見出しラベル（MODE、STEP など）
+private extension Text {
+    func lcdLabel() -> some View {
+        self.font(.system(size: 11, weight: .semibold, design: .monospaced))
+            .foregroundStyle(Color(white: 0.7))
+    }
+}
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(
-                background.opacity(configuration.isPressed ? 0.55 : 1),
-                in: RoundedRectangle(cornerRadius: 10))
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+/// パネルのキー。押している間の見た目と、短押し・長押し・
+/// 押し続け（モニター用）の振り分けを持つ。
+/// 長押しは、押している時間が 0.6 秒を超えたら離した時点で確定する。
+private struct PanelKey: View {
+    var title: String
+    var subtitle: String? = nil
+    var height: CGFloat = 54
+    var background: Color = Color(red: 0.16, green: 0.16, blue: 0.18)
+    var isActive: Bool = false
+    var onTap: (() -> Void)? = nil
+    var onLongPress: (() -> Void)? = nil
+    var onPressDown: (() -> Void)? = nil
+    var onPressUp: (() -> Void)? = nil
+
+    @State private var pressed = false
+    @State private var pressStartedAt: Date?
+
+    var body: some View {
+        VStack(spacing: 1) {
+            Text(title)
+                .font(.system(size: height > 60 ? 13 : 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.system(size: 9))
+                    .foregroundStyle(Color(white: 0.65))
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .background(
+            (isActive ? Color(red: 0.16, green: 0.36, blue: 0.55) : background)
+                .opacity(pressed ? 0.55 : 1),
+            in: RoundedRectangle(cornerRadius: 10))
+        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    if !pressed {
+                        pressed = true
+                        pressStartedAt = Date()
+                        onPressDown?()
+                    }
+                }
+                .onEnded { _ in
+                    pressed = false
+                    let duration = pressStartedAt.map {
+                        Date().timeIntervalSince($0)
+                    } ?? 0
+                    pressStartedAt = nil
+                    onPressUp?()
+                    if duration >= 0.6, let onLongPress {
+                        onLongPress()
+                    } else {
+                        onTap?()
+                    }
+                }
+        )
     }
 }
