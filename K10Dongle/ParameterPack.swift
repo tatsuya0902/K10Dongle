@@ -150,11 +150,25 @@ enum StreamMode: String, CaseIterable {
         }
     }
 
-    /// 画面表示とセッションの識別子に使う短い名前
+    /// 画面表示に使う短い名前（MODE 表示や値の表示用）。
+    /// 規格番号だけでは用途が分かりにくいため、用途の名前に
+    /// する。識別子には使わない（セッションの識別子は
+    /// modeId(for:) が rawValue から作る）。
     var shortName: String {
         switch self {
-        case .t61: return "T61"
-        case .t98: return "T98"
+        case .t61: return "消防"
+        case .t98: return "デジ簡"
+        }
+    }
+
+    /// 一覧に出す長い名前（用途＋規格番号）。モード選択の
+    /// 一覧で使う。パック側の表示名（通知やセッション名に
+    /// 出る名前）はパックが持ち、デジ簡のパックでは
+    /// 「デジ簡T98（登録局）」のように括弧の注記まで含む。
+    var longName: String {
+        switch self {
+        case .t61: return "消防T61"
+        case .t98: return "デジ簡T98"
         }
     }
 }

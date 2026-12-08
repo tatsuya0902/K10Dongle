@@ -352,8 +352,7 @@ final class ReceiverState: ObservableObject {
             return [ListRow(title: "デジタル")]
         case .modeDetail:
             return availableModes.map { mode in
-                ListRow(title: mode.shortName,
-                        detail: (mode == .t98 ? "DCR" : nil))
+                ListRow(title: mode.longName)
             }
         case .stepSelect:
             let current = stepReturnToForm

@@ -252,7 +252,7 @@ private struct T98ExportControls: View {
             if canExport {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 12) {
-                        Button(outcome != nil ? "T98再書き出し" : "T98書き出し") { export() }
+                        Button(outcome != nil ? "デジ簡再書き出し" : "デジ簡書き出し") { export() }
                             .disabled(exporting)
                         if exporting {
                             ProgressView()
@@ -261,7 +261,7 @@ private struct T98ExportControls: View {
                     .font(.subheadline)
                     .buttonStyle(.borderless)
                     if let outcome {
-                        Text("T98: フレーム \(outcome.framesFound) / バースト \(outcome.bursts) / 欠け \(outcome.missingSymbols) シンボル")
+                        Text("デジ簡: フレーム \(outcome.framesFound) / バースト \(outcome.bursts) / 欠け \(outcome.missingSymbols) シンボル")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
