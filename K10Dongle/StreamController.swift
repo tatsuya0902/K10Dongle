@@ -9,6 +9,12 @@ import Foundation
 ///   開始（動作1）で生存の合図の武装が解けるため、開始の直後に
 ///   動作 0xFF で武装し直す。動作5は本番設定（送信間隔 4＝40ms、
 ///   ペイロード最大 112）を送る
+/// - モード（T61／T98）は種別723の動作8で切り替える（本体側の
+///   確定仕様、DONGLE-IMAGE13-RESULT.md）。既定は T61 で、
+///   取り込み開始（動作1）のたびに T61 へ戻るため、T98 で流す
+///   ときは開始手順の最後に動作8（引き数 1）を続けて送る。
+///   T61 のときは送らない。流している最中の切り替えでも動作8を
+///   送る（本体はデコーダを再初期化してからモードを設定する）
 /// - 開始のたびにこの手順で送り直す。再接続時の流し直しも同じ手順
 /// - 流している間は、種別723の状態問い合わせ（動作 0xFF）を約2秒ごとに
 ///   送る。本体は合図が5秒途絶えると自動で止まる仕様なので、この問い
@@ -29,6 +35,10 @@ final class StreamController: ObservableObject {
     @Published private(set) var wantsStreaming = false
     /// 直近の 723 応答フラグ
     @Published private(set) var lastStatusFlag: UInt32?
+    /// 今どのモードで流すか（本体のデコーダのモード）。
+    /// 開始手順と、流し中の切り替えで使う。選択そのものは
+    /// ParameterPackStore が保持し、ContentView がこちらへ写す。
+    private(set) var streamMode: StreamMode = .t61
 
     /// ペイロードの送信先。ContentView が BLEManager の書き込みへつなぐ。
     var sendPayload: ((Data) -> Void)?
@@ -53,6 +63,19 @@ final class StreamController: ObservableObject {
         stopKeepalive()
         isStreaming = false
         sendAction(0)
+    }
+
+    /// 流すモードを設定する。流している最中なら、本体へ動作8を
+    /// 送ってその場で切り替える。流していないときは保持だけ変え、
+    /// 次の開始手順で反映する。再接続時の流し直しも開始手順を
+    /// 通るため、保持が合っていれば切り替え直しになる。
+    /// 受け側の切り替え（セッションを閉じる等）は ContentView が
+    /// StreamReceiver.handleStreamModeSwitch で先に行う。
+    func applyStreamMode(_ mode: StreamMode) {
+        streamMode = mode
+        if wantsStreaming {
+            sendModeSwitch()
+        }
     }
 
     /// ドングルモード（本体が音を出さない状態）を解除する。
@@ -108,12 +131,24 @@ final class StreamController: ObservableObject {
     /// 開始の手順。動作1（開始）→ 動作 0xFF（合図。武装し直す）→
     /// 動作5（設定変更）の順で送る。取り込みの開始で武装が解けるため、
     /// 開始のたびにこの順で送り直す。再接続時の流し直しもここを通る。
+    /// 取り込み開始のたびに本体のモードは T61 へ戻るため、T98 で
+    /// 流すときは最後に動作8（引き数 1）を続けて送る。順序は
+    /// 崩さないこと（動作8は開始の後に送るのが確定仕様）。
     private func beginCapture() {
         sendAction(1)
         sendAction(0xFF)
         sendPayload?(DongleProtocol.captureSettingsPayload(
             intervalTicks: Self.settingsIntervalTicks,
             maxPayloadBytes: Self.settingsMaxPayloadBytes))
+        if streamMode == .t98 {
+            sendModeSwitch()
+        }
+    }
+
+    /// 動作8（モード切り替え）を、保持しているモードの引き数で送る。
+    private func sendModeSwitch() {
+        sendPayload?(DongleProtocol.captureModePayload(
+            modeArgument: streamMode.deviceArgument))
     }
 
     private func sendAction(_ action: UInt8) {

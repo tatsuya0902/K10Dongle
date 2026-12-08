@@ -26,32 +26,38 @@ enum SignalTrigger {
         var patterns: [Pattern]
     }
 
-    /// 方式データから見張り対象のパターンを組み立てる。
-    /// - T61 の節がある場合: 同期語B（と、あれば同期語A）。
-    ///   許容不一致数は節の syncMaxMismatch
-    /// - T98 の節がある場合: 節の同期語。許容不一致数は節の
-    ///   syncMaxMismatch
-    /// - どちらの節も無い場合: パック先頭の syncPattern を
-    ///   完全一致で見張る
+    /// 方式データから、指定したモードの見張り対象のパターンを
+    /// 組み立てる。見張るのは選択中のモードの節だけ（両方の節が
+    /// あるパックで、他方の同期語に反応してセッションを始めない
+    /// ため）。
+    /// - T61: 同期語B（と、あれば同期語A）。許容不一致数は
+    ///   節の syncMaxMismatch
+    /// - T98: 節の同期語。許容不一致数は節の syncMaxMismatch
+    /// - 選択したモードの節が無い場合: パック先頭の syncPattern を
+    ///   完全一致で見張る（どちらの節も無いパック向けの従来動作）
     /// 対象が組み立てられない（パターンが空）場合は空配列を返す。
-    static func patterns(from pack: ParameterPack) -> [Pattern] {
+    static func patterns(from pack: ParameterPack, mode: StreamMode) -> [Pattern] {
         var result: [Pattern] = []
-        if let t61 = pack.t61 {
-            let b = t61.syncPatternB.map { UInt8($0 & 3) }
-            if !b.isEmpty {
-                result.append(Pattern(dibits: b, maxMismatch: t61.syncMaxMismatch))
-            }
-            if let a = t61.syncPatternA {
-                let pattern = a.map { UInt8($0 & 3) }
-                if !pattern.isEmpty {
-                    result.append(Pattern(dibits: pattern, maxMismatch: t61.syncMaxMismatch))
+        switch mode {
+        case .t61:
+            if let t61 = pack.t61 {
+                let b = t61.syncPatternB.map { UInt8($0 & 3) }
+                if !b.isEmpty {
+                    result.append(Pattern(dibits: b, maxMismatch: t61.syncMaxMismatch))
+                }
+                if let a = t61.syncPatternA {
+                    let pattern = a.map { UInt8($0 & 3) }
+                    if !pattern.isEmpty {
+                        result.append(Pattern(dibits: pattern, maxMismatch: t61.syncMaxMismatch))
+                    }
                 }
             }
-        }
-        if let t98 = pack.t98 {
-            let pattern = t98.syncDibits.map { UInt8($0 & 3) }
-            if !pattern.isEmpty {
-                result.append(Pattern(dibits: pattern, maxMismatch: t98.syncMaxMismatch))
+        case .t98:
+            if let t98 = pack.t98 {
+                let pattern = t98.syncDibits.map { UInt8($0 & 3) }
+                if !pattern.isEmpty {
+                    result.append(Pattern(dibits: pattern, maxMismatch: t98.syncMaxMismatch))
+                }
             }
         }
         if result.isEmpty {

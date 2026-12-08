@@ -65,6 +65,7 @@ enum DongleProtocol {
     /// - 1: 開始
     /// - 5: 設定変更（下の captureSettingsPayload を使う）
     /// - 6: ドングルモード解除（BLE＝ポート2からのときだけ有効）
+    /// - 8: モード切り替え（下の captureModePayload を使う）
     /// - 0xFF: 状態問い合わせ（ポート2から送ると生存の合図＝武装も兼ねる）
     static func captureControlPayload(action: UInt8) -> Data {
         var payload = Data()
@@ -86,6 +87,21 @@ enum DongleProtocol {
         payload.append(5)
         payload.appendLE(intervalTicks)
         payload.append(maxPayloadBytes)
+        return payload
+    }
+
+    /// 723 の動作8（モード切り替え）の要求ペイロード。
+    /// 並びは本体側の確定仕様（DONGLE-IMAGE13-RESULT.md）のとおり、
+    /// フレームの +4 が動作番号、+5 が引き数。引き数は
+    /// 0 = T61、1 = T98 で、2以上は本体が無視する。
+    /// 本体は動作8を受けるとデコーダを再初期化してからモードを
+    /// 設定する。既定は T61 で、取り込み開始（動作1）のたびに
+    /// T61 へ戻るため、T98 で流すときは開始の後に送る。
+    static func captureModePayload(modeArgument: UInt8) -> Data {
+        var payload = Data()
+        payload.appendLE(captureControlType)
+        payload.appendLE(UInt16(4))
+        payload.append(contentsOf: [8, modeArgument, 0, 0])
         return payload
     }
 

@@ -405,6 +405,32 @@ final class StreamReceiver: ObservableObject {
         return true
     }
 
+    /// 流すモードの切り替えに合わせて、受け側を切り替える。
+    /// ContentView が、本体へ動作8を送る前に呼ぶ。
+    /// - 開いているセッション（トリガーのセグメント、手動保存とも）は
+    ///   切り替え時点で閉じる。1つのセッションに2つのモードの分が
+    ///   混ざらないようにするため
+    /// - 本体は動作8でデコーダを再初期化し、シンボル通算位置の
+    ///   前提が変わるので、追跡とバッファはリセットする
+    /// - トリガー待機中なら、見張るパターンを新しいモードで
+    ///   組み直す。組み立てられない場合は待機をやめる
+    func handleStreamModeSwitch() {
+        if triggerInSegment {
+            closeSegment()
+        } else if recorder?.isRecording == true {
+            recorder?.stop()
+        }
+        resetTracking()
+        if triggerArmed {
+            if let info = triggerSessionProvider?(), !info.patterns.isEmpty {
+                detector = SyncPatternDetector(patterns: info.patterns)
+            } else {
+                disarmTrigger()
+            }
+            lastHitAt = nil
+        }
+    }
+
     /// トリガー保存の待機をやめる。セッションを開いている最中なら
     /// 閉じてからやめる。
     func disarmTrigger() {

@@ -149,7 +149,7 @@ struct ReceiverView: View {
     }
 
     private var modeName: String? {
-        packStore.currentPack?.displayName
+        packStore.effectiveDisplayName
     }
 
     private var rssiText: String {
@@ -223,11 +223,12 @@ struct ReceiverView: View {
                         streamReceiver.disarmTrigger()
                     }
                     try? recorder.start(
-                        modeName: packStore.currentPack?.displayName,
+                        modeName: packStore.effectiveDisplayName,
                         frequencyHz: receiverState.frequencyHz,
-                        modeId: packStore.currentPack?.modeId,
+                        modeId: packStore.effectiveModeId,
                         symbolRateHz: packStore.currentPack?.symbolRateHz,
-                        recordSymbolDetail: packStore.currentPack?.t98 != nil)
+                        recordSymbolDetail: packStore.selectedMode == .t98
+                            && packStore.currentPack?.t98 != nil)
                 }
             }
             // 信号トリガー保存の待機の入り切り。同期語が一致したら
@@ -288,6 +289,24 @@ struct ReceiverView: View {
     private var infoSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             infoRow(label: "方式", value: modeName ?? "未設定")
+            // 方式データに T61 と T98 の両方の節があるときだけ、
+            // 流すモードの切り替えを出す。節が1つしか無いときは
+            // そのモードに固定で、切り替えは出さない。
+            if packStore.availableModes.count > 1 {
+                HStack(spacing: 8) {
+                    Text("モード")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color(white: 0.55))
+                        .frame(width: 72, alignment: .leading)
+                    Picker("モード", selection: modeSelectionBinding) {
+                        ForEach(packStore.availableModes, id: \.self) { mode in
+                            Text(mode.shortName).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+            }
             if let pack = packStore.currentPack {
                 infoRow(label: "取り込み", value: "\(pack.captureRateHz) Hz")
                 infoRow(label: "チャンネル幅", value: "\(pack.channelWidthHz) Hz")
@@ -319,6 +338,14 @@ struct ReceiverView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .stroke(Color(white: 0.25), lineWidth: 1))
+    }
+
+    /// モード切り替えの Picker 用。選ぶ操作は ParameterPackStore
+    /// 側で検証する（選べないモードは無視される）。
+    private var modeSelectionBinding: Binding<StreamMode> {
+        Binding(
+            get: { packStore.selectedMode },
+            set: { packStore.selectMode($0) })
     }
 
     private func infoRow(label: String, value: String) -> some View {

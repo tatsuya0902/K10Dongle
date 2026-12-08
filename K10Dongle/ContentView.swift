@@ -32,20 +32,25 @@ struct ContentView: View {
             }
             // 信号トリガー保存のセッション開始に要る情報は、
             // 押された時点ではなく一致した時点の方式データと
-            // 周波数で組み立てる。
+            // 周波数で組み立てる。モードは選択中のものを使い、
+            // 見張るパターンもそのモードの節から組み立てる。
             streamReceiver.triggerSessionProvider = {
                 guard let pack = packStore.currentPack else { return nil }
                 return SignalTrigger.SessionInfo(
-                    modeName: pack.displayName,
+                    modeName: packStore.effectiveDisplayName,
                     frequencyHz: receiverState.frequencyHz,
-                    modeId: pack.modeId,
+                    modeId: packStore.effectiveModeId,
                     symbolRateHz: pack.symbolRateHz,
-                    recordSymbolDetail: pack.t98 != nil,
-                    patterns: SignalTrigger.patterns(from: pack))
+                    recordSymbolDetail: packStore.selectedMode == .t98 && pack.t98 != nil,
+                    patterns: SignalTrigger.patterns(
+                        from: pack, mode: packStore.selectedMode))
             }
             streamController.sendPayload = { payload in
                 bleManager.write(DongleProtocol.buildFrame(payload: payload))
             }
+            // 流すモードの保持を、選択中のモードに合わせておく
+            // （開始前なので送信はしない）。
+            streamController.applyStreamMode(packStore.selectedMode)
             streamController.onStartRequested = {
                 streamReceiver.resetTracking()
             }
@@ -62,6 +67,14 @@ struct ContentView: View {
             default:
                 break
             }
+        }
+        .onChange(of: packStore.selectedMode) { _, newMode in
+            // モードの切り替え。受け側を先に切り替えて（開いている
+            // セッションを閉じ、見張るパターンを組み直す）、その後に
+            // 本体へ動作8を送る。開始していないときは保持の
+            // 付け替えだけで、送信は次の開始手順に任せる。
+            streamReceiver.handleStreamModeSwitch()
+            streamController.applyStreamMode(newMode)
         }
     }
 }

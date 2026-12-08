@@ -134,10 +134,92 @@ struct McelpTables: Codable, Equatable {
     }
 }
 
+/// 本体（dongle13）のデコーダのモード。
+/// 種別723の動作8の引き数に対応する。アプリは「今どのモードで
+/// 流すか」をこの単位で保持し、方式データに両方の節がある場合は
+/// 利用者が切り替えられる。
+enum StreamMode: String, CaseIterable {
+    case t61
+    case t98
+
+    /// 動作8の引き数（0 = T61、1 = T98）
+    var deviceArgument: UInt8 {
+        switch self {
+        case .t61: return 0
+        case .t98: return 1
+        }
+    }
+
+    /// 画面表示とセッションの識別子に使う短い名前
+    var shortName: String {
+        switch self {
+        case .t61: return "T61"
+        case .t98: return "T98"
+        }
+    }
+}
+
 /// 読み込んだパックの保持と、ファイル取り込みを担う。
+/// あわせて、流しのモード（StreamMode）の選択も保持する。
+/// 選択できるモードは読み込んだパックの節で決まり、節が
+/// 1つしか無いパックではそのモードに固定される。
 final class ParameterPackStore: ObservableObject {
     @Published private(set) var currentPack: ParameterPack?
     @Published private(set) var lastError: String?
+    /// 今どのモードで流すか。パックを読み込むたびに、そのパックで
+    /// 選べる範囲へ寄せる（validateSelection）。
+    @Published private(set) var selectedMode: StreamMode = .t61
+
+    /// 現在のパックで選べるモード。節のある方だけが入る
+    /// （本体の既定に合わせて T61 を先に並べる）。
+    /// どちらの節も無いパックでは空。
+    var availableModes: [StreamMode] {
+        guard let pack = currentPack else { return [] }
+        var modes: [StreamMode] = []
+        if pack.t61 != nil { modes.append(.t61) }
+        if pack.t98 != nil { modes.append(.t98) }
+        return modes
+    }
+
+    /// モードを選ぶ。現在のパックで選べないモードは無視する。
+    func selectMode(_ mode: StreamMode) {
+        guard availableModes.contains(mode) else { return }
+        selectedMode = mode
+    }
+
+    /// セッションに残す、そのモードでの方式の識別子。
+    /// 節が1つしか無いパックでは従来どおりパックの modeId そのまま。
+    /// 両方の節があるパックでは、モードを取り違えないよう
+    /// modeId にモードを付けて区別する。
+    func modeId(for mode: StreamMode) -> String? {
+        guard let pack = currentPack else { return nil }
+        if availableModes.count > 1 {
+            return "\(pack.modeId)#\(mode.rawValue)"
+        }
+        return pack.modeId
+    }
+
+    /// 選択中のモードでの方式の識別子（セッション用）。
+    var effectiveModeId: String? { modeId(for: selectedMode) }
+
+    /// 選択中のモードでの方式名（表示とセッション用）。
+    /// 両方の節があるパックでは、方式名の後ろにモードを付ける。
+    var effectiveDisplayName: String? {
+        guard let pack = currentPack else { return nil }
+        if availableModes.count > 1 {
+            return "\(pack.displayName)（\(selectedMode.shortName)）"
+        }
+        return pack.displayName
+    }
+
+    /// パックの読み込み後に、選択中のモードがそのパックで
+    /// 選べる範囲に収まるよう寄せる。
+    private func validateSelection() {
+        let modes = availableModes
+        if !modes.contains(selectedMode) {
+            selectedMode = modes.first ?? .t61
+        }
+    }
 
     static var packsDirectory: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -160,6 +242,7 @@ final class ParameterPackStore: ObservableObject {
             let dest = Self.packsDirectory.appendingPathComponent("\(pack.modeId).json")
             try data.write(to: dest, options: .atomic)
             currentPack = pack
+            validateSelection()
             lastError = nil
         } catch {
             lastError = "方式データを読み込めませんでした: \(error.localizedDescription)"
@@ -181,5 +264,6 @@ final class ParameterPackStore: ObservableObject {
               let pack = try? JSONDecoder().decode(ParameterPack.self, from: data)
         else { return }
         currentPack = pack
+        validateSelection()
     }
 }

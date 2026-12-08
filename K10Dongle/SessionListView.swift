@@ -196,7 +196,9 @@ private struct DecodeControls: View {
         guard pack.t61 != nil && pack.mcelp != nil else { return false }
         // 方式の違うセッションへ T61 の復号を誤って適用しない。
         // セッション側に識別子が無い（古い）場合は従来どおり許可する。
-        return session.modeId.isEmpty || session.modeId == pack.modeId
+        // 両方の節があるパックでは、T61 で保存したセッションの
+        // 識別子（モード付き）とだけ照合する。
+        return session.modeId.isEmpty || session.modeId == packStore.modeId(for: .t61)
     }
     private var isPlayingThis: Bool {
         player.playingURL == wavURL && player.isPlaying
@@ -286,7 +288,9 @@ private struct T98ExportControls: View {
     private var canExport: Bool {
         guard session.hasSymbols, let pack = packStore.currentPack else { return false }
         guard pack.t98 != nil else { return false }
-        return session.modeId.isEmpty || session.modeId == pack.modeId
+        // 両方の節があるパックでは、T98 で保存したセッションの
+        // 識別子（モード付き）とだけ照合する。
+        return session.modeId.isEmpty || session.modeId == packStore.modeId(for: .t98)
     }
 
     var body: some View {

@@ -97,7 +97,9 @@ enum T98SessionExport {
         let meta: [String: Any] = [
             "formatVersion": 1,
             "mode": pack.displayName,
-            "modeId": pack.modeId,
+            // 識別子はセッション側（モード付きがあり得る）を優先し、
+            // 無い古いセッションではパックのものを入れる。
+            "modeId": sessionMeta["modeId"] as? String ?? pack.modeId,
             "frequencyHz": sessionMeta["frequencyHz"] as? Double ?? 0,
             "symbolRateHz": sessionMeta["symbolRateHz"] as? Int ?? pack.symbolRateHz,
             "startedAt": sessionMeta["startedAt"] as? String ?? "",
