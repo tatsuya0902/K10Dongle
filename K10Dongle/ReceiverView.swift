@@ -71,18 +71,41 @@ struct ReceiverView: View {
         .sheet(isPresented: $showingRecordings) {
             SessionListView(recorder: recorder)
         }
+        // 対象形式は広く取る。ファイルの種別判定は端末側の
+        // 保存方法で変わり、.json の指定だけでは対象のファイルが
+        // 選べなくなることがあるため。形式が合っているかは、
+        // 選んだあとにアプリ側の検証で確かめ、結果は必ず
+        // 状態行の通知に出す。
         .fileImporter(
             isPresented: $showingImporter,
-            allowedContentTypes: [.json],
+            allowedContentTypes: [.json, .data, .item],
             allowsMultipleSelection: false
         ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                switch importTarget {
-                case .pack:
-                    packStore.importPack(from: url)
-                case .font:
-                    fontStore.importFont(from: url)
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    switch importTarget {
+                    case .pack:
+                        packStore.importPack(from: url)
+                        if let error = packStore.lastError {
+                            receiverState.setNotice(error)
+                        } else if let pack = packStore.currentPack {
+                            receiverState.setNotice(
+                                "方式データを読み込みました: \(pack.displayName)")
+                        }
+                    case .font:
+                        fontStore.importFont(from: url)
+                        if let error = fontStore.lastError {
+                            receiverState.setNotice(error)
+                        } else if let name = fontStore.fontName {
+                            receiverState.setNotice(
+                                "フォントデータを読み込みました: \(name)")
+                        }
+                    }
                 }
+            case .failure(let error):
+                receiverState.setNotice(
+                    "ファイルを選べませんでした: \(error.localizedDescription)")
             }
             updateSettingsContext()
         }
