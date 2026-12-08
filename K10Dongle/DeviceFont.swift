@@ -279,7 +279,9 @@ struct DeviceFont {
     /// 幅に収まる形に詰めた文字列。収まらない場合は、実機
     /// フォントの幅で測って末尾から切り、「…」を付ける
     /// (その種類で「…」の字形が無い場合は付けずに切る)。
-    /// 標準フォントに落とす代わりに使う。
+    /// 標準フォントに落とす代わりに使う。現在は、縮小
+    /// (fitScale) の下限でも収まらない場合の最後の手段で、
+    /// 通常の収め方は縮小が担う。
     func fittedText(_ text: String, kind: Kind, maxWidthPx: Int) -> String {
         if displayWidth(text, kind: kind) <= maxWidthPx { return text }
         let ellipsis = hasGlyph(for: "…", kind: kind) ? "…" : ""
@@ -289,6 +291,25 @@ struct DeviceFont {
             prefix.removeLast()
         }
         return prefix + ellipsis
+    }
+
+    /// 全文を幅に収めるための縮小率の下限。これより小さく
+    /// すると字形が読めなくなるため、下限でも収まらない
+    /// 文字列は従来の詰め方 (fittedText) に落とす。
+    static let minFitScale = 0.4
+
+    /// 全文を幅に収めるための縮小率。表示幅が上限以下なら
+    /// 1 (等倍)。上限を超える場合は、末尾を切らずに全文が
+    /// ちょうど収まる率を返す。その率が下限 (minFitScale)
+    /// を下回る場合は nil を返し、呼び出し側は従来の
+    /// 詰め方 (fittedText) に落とす。幅の測定は
+    /// displayWidth と同じで、描画側の場所取りと一致する。
+    func fitScale(_ text: String, kind: Kind,
+                  maxWidthPx: Int) -> Double? {
+        let width = displayWidth(text, kind: kind)
+        if width <= maxWidthPx { return 1 }
+        let scale = Double(maxWidthPx) / Double(width)
+        return scale >= Self.minFitScale ? scale : nil
     }
 }
 

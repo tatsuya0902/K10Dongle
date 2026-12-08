@@ -51,6 +51,9 @@ struct BitmapText: View {
 /// ビットマップで描き、字形が無い文字だけを標準フォントで
 /// 描く。字形が無い文字の場所取りは DeviceFont.displayWidth
 /// と同じ missingAdvance の幅で、幅の測定と描画がずれない。
+/// scale は全文を幅に収めるための縮小率 (1 が等倍) で、
+/// ビットマップの描画単位と、字形が無い文字の場所取りと
+/// 大きさの両方に効かせる。
 struct MixedBitmapText: View {
     var text: String
     var kind: DeviceFont.Kind
@@ -59,6 +62,8 @@ struct MixedBitmapText: View {
     var color: Color = .white
     /// 字形が無い文字を描く標準フォント。
     var fallbackFont: Font
+    /// 全文を幅に収めるための縮小率。
+    var scale: CGFloat = 1
 
     private struct Segment {
         var text: String
@@ -83,16 +88,23 @@ struct MixedBitmapText: View {
             ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                 if segment.isBitmap {
                     BitmapText(text: segment.text, kind: kind,
-                               font: font, u: u, color: color)
+                               font: font, u: u * scale, color: color)
                 } else {
+                    // 標準フォントの文字は、等倍の大きさで置いて
+                    // から scaleEffect で縮小し、外側の枠を
+                    // 縮小後の大きさにして、場所取りがビット
+                    // マップ側の縮小とそろうようにする。
+                    let slotW = CGFloat(segment.text.count
+                        * font.missingAdvance(kind: kind)) * u
+                    let slotH = CGFloat(font.textHeight(kind: kind)) * u
                     Text(segment.text)
                         .font(fallbackFont)
                         .foregroundStyle(color)
                         .lineLimit(1)
-                        .frame(
-                            width: CGFloat(segment.text.count
-                                * font.missingAdvance(kind: kind)) * u,
-                            height: CGFloat(font.textHeight(kind: kind)) * u)
+                        .frame(width: slotW, height: slotH)
+                        .scaleEffect(scale)
+                        .frame(width: slotW * scale,
+                               height: slotH * scale)
                 }
             }
         }

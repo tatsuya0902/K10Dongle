@@ -339,9 +339,11 @@ struct ReceiverView: View {
     }
 
     /// 表示部の文字列を描く共通の入口。フォントデータがある
-    /// 場合は実機フォントで描く。幅に収まらない文字列も
-    /// 標準フォントには落とさず、実機フォントの幅で測って
-    /// 末尾を切り「…」を付けて描く (fittedText)。字形が
+    /// 場合は実機フォントで描く。幅に収まらない文字列は
+    /// 標準フォントには落とさず、末尾も切らずに、全文が
+    /// 収まるよう文字を縮小して描く (fitScale)。縮小の
+    /// 下限でも収まらない場合だけ、実機フォントの幅で
+    /// 測って末尾を切り「…」を付ける (fittedText)。字形が
     /// 無い文字だけが標準フォントになる (MixedBitmapText)。
     /// 要素ごとに描き方が割れて、行の中でフォントが混ざる
     /// ことがないようにするための形。フォントデータが無い
@@ -353,11 +355,20 @@ struct ReceiverView: View {
                                  maxWidthPx: Int,
                                  fallbackFont: Font) -> some View {
         if let font = fontStore.font {
-            MixedBitmapText(
-                text: font.fittedText(text, kind: kind,
-                                      maxWidthPx: maxWidthPx),
-                kind: kind, font: font, u: u, color: color,
-                fallbackFont: fallbackFont)
+            if let scale = font.fitScale(text, kind: kind,
+                                         maxWidthPx: maxWidthPx) {
+                MixedBitmapText(
+                    text: text,
+                    kind: kind, font: font, u: u, color: color,
+                    fallbackFont: fallbackFont,
+                    scale: CGFloat(scale))
+            } else {
+                MixedBitmapText(
+                    text: font.fittedText(text, kind: kind,
+                                          maxWidthPx: maxWidthPx),
+                    kind: kind, font: font, u: u, color: color,
+                    fallbackFont: fallbackFont)
+            }
         } else {
             Text(text)
                 .font(fallbackFont)
@@ -751,8 +762,8 @@ struct ReceiverView: View {
             let parts = statusParts
             // 状態表示は、枠の中央の区画 (文字の開始 x 96 から
             // 右の縦点線 x 172 の手前まで) に収める。幅が
-            // 足りない文字列 (トリガー待機など) は、実機
-            // フォントの幅で測って末尾を詰める。
+            // 足りない文字列 (トリガー待機など) は、末尾を
+            // 切らずに縮小して全文を出す (lcdBitmapOrText)。
             placed(u: u, x: 96, y: 192, w: 72, h: 17, alignment: .leading) {
                 lcdBitmapOrText(parts.main ?? parts.sub ?? " ",
                                 kind: .menu, u: u,
