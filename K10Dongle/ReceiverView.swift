@@ -36,8 +36,15 @@ struct ReceiverView: View {
     @EnvironmentObject private var streamReceiver: StreamReceiver
     @ObservedObject var recorder: SessionRecorder
     @State private var showingRecordings = false
-    @State private var importingPack = false
-    @State private var importingFont = false
+    /// ファイル取り込みの対象。ピッカーは1つだけ置き、対象は
+    /// この状態で振り分ける (fileImporter を同じビューに2つ
+    /// 付けると、片方のピッカーでファイルを選べなくなる)。
+    private enum ImportTarget {
+        case pack
+        case font
+    }
+    @State private var importTarget: ImportTarget = .pack
+    @State private var showingImporter = false
 
     private let bodyColor = Color(red: 0.07, green: 0.07, blue: 0.08)
     private let keyColor = Color(red: 0.16, green: 0.16, blue: 0.18)
@@ -65,22 +72,17 @@ struct ReceiverView: View {
             SessionListView(recorder: recorder)
         }
         .fileImporter(
-            isPresented: $importingPack,
+            isPresented: $showingImporter,
             allowedContentTypes: [.json],
             allowsMultipleSelection: false
         ) { result in
             if case .success(let urls) = result, let url = urls.first {
-                packStore.importPack(from: url)
-            }
-            updateSettingsContext()
-        }
-        .fileImporter(
-            isPresented: $importingFont,
-            allowedContentTypes: [.json],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                fontStore.importFont(from: url)
+                switch importTarget {
+                case .pack:
+                    packStore.importPack(from: url)
+                case .font:
+                    fontStore.importFont(from: url)
+                }
             }
             updateSettingsContext()
         }
@@ -119,9 +121,11 @@ struct ReceiverView: View {
         case .openRecording:
             showingRecordings = true
         case .importPack:
-            importingPack = true
+            importTarget = .pack
+            showingImporter = true
         case .importFont:
-            importingFont = true
+            importTarget = .font
+            showingImporter = true
         case .toggleConnection:
             switch bleManager.connectionState {
             case .idle, .bluetoothUnavailable:
