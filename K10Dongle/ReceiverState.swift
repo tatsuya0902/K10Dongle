@@ -355,11 +355,12 @@ final class ReceiverState: ObservableObject {
                 ListRow(title: mode.longName)
             }
         case .stepSelect:
-            let current = stepReturnToForm
-                ? (memoryForm?.stepHz ?? stepHz) : effectiveStepHz
+            // 実機の STEP 選択画面の表記は「6.25k」の形
+            // (数字 + k のみ、Hz は付けない)。現在の値への
+            // 印も実機には無い (現在の値は開いたときの
+            // 選択位置で示される)。
             return Self.stepOptions.map { option in
-                ListRow(title: "\(option.label) kHz",
-                        detail: option.hz == current ? "●" : nil)
+                ListRow(title: "\(option.label)k")
             }
         case .memoryKindSelect:
             return [ListRow(title: "オールメモリー", detail: "●")]
