@@ -736,6 +736,16 @@ final class ReceiverState: ObservableObject {
         }
     }
 
+    /// 値の増減で調整する画面（スケルチ、1MHz、メモリー番号）
+    private var isAdjustScreen: Bool {
+        switch screen {
+        case .sqlAdjust, .mhzAdjust, .memoryFormNumber:
+            return true
+        default:
+            return false
+        }
+    }
+
     func pressDigit(_ digit: Int) {
         guard (0...9).contains(digit), !keyLocked else { return }
         if isEnteringFrequency {
@@ -754,6 +764,16 @@ final class ReceiverState: ObservableObject {
         }
         if isListScreen {
             listDigit(digit)
+            return
+        }
+        if isAdjustScreen {
+            // 調整画面では、数字キーが値の増減になる
+            // （2/4=減、8/6=増。選択画面のカーソルと同じ作法）
+            switch digit {
+            case 2, 4: adjustValue(by: -1)
+            case 8, 6: adjustValue(by: 1)
+            default: break
+            }
             return
         }
         guard screen == .receive else { return }
@@ -1038,55 +1058,35 @@ final class ReceiverState: ObservableObject {
         monitorHeld = false
     }
 
-    // MARK: - ダイヤル（タッチでの置き換え先から呼ばれる）
+    // MARK: - 調整画面での値の増減
 
-    /// 上ダイヤル相当。プラスが時計回り。
-    func dial(_ clicks: Int) {
-        guard clicks != 0, !keyLocked, !isEnteringFrequency else { return }
+    /// 調整画面（スケルチ、1MHz、メモリー番号）での値の増減。
+    /// 数字キー（2/4=減、8/6=増）から pressDigit 経由で呼ばれる。
+    /// ダイヤルは置かない（本人の決定）ため、受信画面での
+    /// ステップ移動やチャンネル送りは持たない。周波数の変更は
+    /// 直接入力とメモリー呼び出しだけ。
+    private func adjustValue(by delta: Int) {
+        guard delta != 0, !keyLocked, !isEnteringFrequency else { return }
         switch screen {
-        case .receive:
-            if operatingMode == .vfo {
-                let factor = funcActive ? 10.0 : 1.0
-                let next = vfoFrequencyHz + Double(clicks) * stepHz * factor
-                vfoFrequencyHz = min(max(next, 18_000_000), 1_160_000_000)
-            } else {
-                moveChannel(by: clicks * (funcActive ? 10 : 1))
-            }
         case .sqlAdjust:
-            sqlLevel = min(max(sqlLevel + clicks, 0), 32)
+            sqlLevel = min(max(sqlLevel + delta, 0), 32)
             saveSettings()
         case .mhzAdjust:
-            let next = vfoFrequencyHz + Double(clicks) * 1_000_000
+            let next = vfoFrequencyHz + Double(delta) * 1_000_000
             vfoFrequencyHz = min(max(next, 18_000_000), 1_160_000_000)
         case .memoryFormNumber:
             if let form = memoryForm {
-                memoryForm?.number = min(max(form.number + clicks, 1), 999)
+                memoryForm?.number = min(max(form.number + delta, 1), 999)
             }
         default:
-            if isListScreen {
-                let count = currentRows.count
-                if count > 0 {
-                    selectionIndex = min(max(selectionIndex + clicks, 0), count - 1)
-                }
-            }
+            break
         }
-    }
-
-    private func moveChannel(by delta: Int) {
-        guard !memories.isEmpty else { return }
-        let numbers = memories.map(\.number)
-        let current = currentChannelNumber.flatMap {
-            numbers.firstIndex(of: $0)
-        } ?? 0
-        var next = (current + delta) % numbers.count
-        if next < 0 { next += numbers.count }
-        recallChannel(numbers[next])
     }
 
     // MARK: - 1MHz ステップ調整
 
     private func confirmMHzAdjust() {
-        // 調整はダイヤルの時点で周波数へ反映済み。確定は画面を
+        // 調整はキーを押した時点で周波数へ反映済み。確定は画面を
         // 閉じるだけ（実機では MONI で確定する作法）。
     }
 

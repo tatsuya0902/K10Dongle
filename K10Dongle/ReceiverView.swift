@@ -3,12 +3,12 @@ import UniformTypeIdentifiers
 
 /// DJ-X100 の前面パネルに倣ったメイン画面。
 ///
-/// 配置は実機の「操作子が上、表示とキーが下」の印象にそろえる:
-/// 画面の上の領域に MONI、FUNC とダイヤルの帯を横に並べ、
-/// その下に表示部（LCD 320×240 の基本表示の再現）と
-/// 4列×4行のキー部を置く。受信機ブロック全体は画面の下寄りに
-/// 配置し、上に余白を作る。ダイヤルは実機の上面ダイヤルの
-/// 置き換えで、横向きの帯を左右にドラッグして回す。
+/// 配置は、画面の上寄りに表示部（LCD 320×240 の基本表示の
+/// 再現）と4列×4行のキー部を置き、画面の下に MONI と FUNC の
+/// 幅広ボタンを横並びで置く。ダイヤルは置かない（本人の決定）。
+/// 周波数の変更はテンキーの直接入力とメモリー呼び出しだけにし、
+/// 調整画面（スケルチ、1MHz、メモリー番号）での値の増減は
+/// 数字キー（2/4で減、8/6で増）で行う。
 /// SCAN の位置は、スキャンの実装方式が決まるまで空きにする
 /// （押しても動かないキーは置かない）。
 ///
@@ -39,11 +39,12 @@ struct ReceiverView: View {
         ZStack {
             bodyColor.ignoresSafeArea()
             VStack(spacing: 8) {
-                // 全体を下寄りに置き、上に余白を作る
-                Spacer(minLength: 16)
-                topControlBand
+                // 表示部とキー部は上寄り、MONI と FUNC は
+                // 画面の下に置く
                 lcdSection
                 keypadSection
+                Spacer(minLength: 12)
+                bottomControlRow
             }
             .padding(14)
         }
@@ -146,17 +147,18 @@ struct ReceiverView: View {
             recordingsCount: SessionStore.list().count)
     }
 
-    // MARK: - 上の操作子（MONI、FUNC、ダイヤル）
+    // MARK: - 下の操作子（MONI、FUNC）
 
-    /// 実機では上面にダイヤル、側面の上寄りに MONI、FUNC が
-    /// 集まっている。その印象に寄せて、表示部の上に横一列の
-    /// 帯として置く。
-    private var topControlBand: some View {
+    /// テンキーの下、画面の下端に横並びで置く幅広ボタン。
+    /// MONI は押し続けの操作なので、下の余白（パディングと
+    /// セーフエリア）でホームインジケーターと干渉しないように
+    /// してある。
+    private var bottomControlRow: some View {
         HStack(spacing: 8) {
             PanelKey(
                 title: "MONI",
                 subtitle: "SQL",
-                height: 48,
+                height: 54,
                 isActive: receiverState.monitorHeld,
                 onPressDown: { receiverState.pressMoniDown() },
                 onPressUp: { receiverState.pressMoniUp() }
@@ -164,12 +166,11 @@ struct ReceiverView: View {
             PanelKey(
                 title: "FUNC",
                 subtitle: "LOCK",
-                height: 48,
+                height: 54,
                 isActive: receiverState.funcActive || receiverState.keyLocked,
                 onTap: { receiverState.pressFunc() },
                 onLongPress: { receiverState.pressFuncLong() }
             )
-            dialBand
         }
     }
 
@@ -196,44 +197,6 @@ struct ReceiverView: View {
             RoundedRectangle(cornerRadius: 10)
                 .stroke(Color(white: 0.3), lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 10))
-    }
-
-    /// 上ダイヤルの置き換え。上の帯に置く横向きのドラッグ領域。
-    /// 左右のドラッグ量に応じてクリック相当の変化を発生させる。
-    private var dialBand: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "chevron.left")
-                .font(.system(size: 12, weight: .bold))
-            Text("DIAL")
-                .font(.system(size: 11, weight: .semibold))
-                .tracking(2)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .bold))
-        }
-        .foregroundStyle(Color(white: 0.6))
-        .frame(maxWidth: .infinity)
-        .frame(height: 48)
-        .background(keyColor, in: RoundedRectangle(cornerRadius: 10))
-        .contentShape(RoundedRectangle(cornerRadius: 10))
-        .gesture(
-            DragGesture(minimumDistance: 4)
-                .onChanged { value in
-                    dialDragChanged(value.translation.width)
-                }
-                .onEnded { _ in dialDragRemainder = 0 }
-        )
-        .onTapGesture { receiverState.dial(1) }
-    }
-
-    @State private var dialDragRemainder: CGFloat = 0
-
-    private func dialDragChanged(_ translation: CGFloat) {
-        // ドラッグの累積からクリック数を出す。右方向が時計回り。
-        let clicks = Int((translation - dialDragRemainder) / 26)
-        if clicks != 0 {
-            dialDragRemainder += CGFloat(clicks) * 26
-            receiverState.dial(clicks)
-        }
     }
 
     // 基本表示
@@ -576,7 +539,7 @@ struct ReceiverView: View {
                         .frame(height: 12)
                 }
             }
-            Text("ダイヤルで調整 / MONI: 戻る")
+            Text("2/8キーで調整 / MONI: 戻る")
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(Color(white: 0.7))
         }
@@ -588,7 +551,7 @@ struct ReceiverView: View {
                 .font(.system(size: 14, design: .monospaced))
                 .foregroundStyle(Color(white: 0.8))
             frequencyRow(hz: receiverState.vfoFrequencyHz)
-            Text("ダイヤルで調整 / MONI: 確定")
+            Text("2/8キーで調整 / MONI: 確定")
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(Color(white: 0.7))
         }
@@ -602,7 +565,7 @@ struct ReceiverView: View {
             Text(String(format: "%03d", receiverState.memoryForm?.number ?? 0))
                 .font(.system(size: 40, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.white)
-            Text("ダイヤルで変更 / SET: 戻る")
+            Text("2/8キーで変更 / SET: 戻る")
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(Color(white: 0.7))
         }
