@@ -303,8 +303,13 @@ struct ReceiverView: View {
     }
 
     private func lcdDigitFont(u: CGFloat, size: CGFloat) -> Font {
+        // 角の丸い書体に幅の圧縮 (.width(.condensed)) は付けない。
+        // 0.18 の実測組み直しで付けたところ、実機では周波数の
+        // 小数部上位の「0」が点に化ける症状が出た (角の丸い書体に
+        // は狭い幅の字形が無く、iOS 側の字形の合成と相性が悪い)。
+        // 0.17 まで問題なく出ていた形に戻す。
         .system(size: size * u, weight: .semibold, design: .rounded)
-            .width(.condensed).monospacedDigit()
+            .monospacedDigit()
     }
 
     private func lcdSmallFont(u: CGFloat, size: CGFloat,
@@ -494,8 +499,20 @@ struct ReceiverView: View {
                             fractionLow: parts.fractionLow,
                             font: font, u: u)
         } else {
+            // 整数部・小数点・小数部上位は分けて出す (0.17 までの
+            // 形)。1つの Text にまとめると、行の理想幅が置き枠
+            // (291px) を超えたときに字形が圧縮されて崩れる
+            // (実機で小数部上位の「0」が点に化けた)。行全体に
+            // 縮小率の下限を付け、枠に収まらない場合は字形を
+            // 崩さず行ごと縮める。
             HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Text("\(parts.integer).\(parts.fractionHigh)")
+                Text(parts.integer)
+                    .font(lcdDigitFont(u: u, size: fDigitBig))
+                    .foregroundStyle(.white)
+                Text(".")
+                    .font(lcdDigitFont(u: u, size: fDigitBig))
+                    .foregroundStyle(.white)
+                Text(parts.fractionHigh)
                     .font(lcdDigitFont(u: u, size: fDigitBig))
                     .foregroundStyle(.white)
                 Text(parts.fractionLow)
@@ -508,6 +525,7 @@ struct ReceiverView: View {
                     .padding(.leading, 6 * u)
             }
             .lineLimit(1)
+            .minimumScaleFactor(0.6)
         }
     }
 
