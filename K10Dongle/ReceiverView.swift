@@ -1031,10 +1031,19 @@ struct ReceiverView: View {
             }
             placed(u: u, x: labelX, y: 199, w: labelW, h: 33,
                    alignment: .leading) {
-                lcdBitmapOrText(label, kind: .menu, u: u, color: .white,
-                                maxWidthPx: labelMaxPx,
-                                fallbackFont: lcdSmallFont(
-                                    u: u, size: fGuide))
+                // 実機のキーガイドでは、カタカナは半角の字形で
+                // 描かれる (STEP 選択画面ほか、ガイドに
+                // 「キャンセル」が出る実機の撮影すべてで、
+                // 半角カナの字形と差分ゼロで一致)。半角に
+                // すると「キャンセル」は 5 字 × 10 = 50px に
+                // なり、隣の箱までの空き (68px) に収まる。
+                lcdBitmapOrText(
+                    label.applyingTransform(.fullwidthToHalfwidth,
+                                            reverse: false) ?? label,
+                    kind: .menu, u: u, color: .white,
+                    maxWidthPx: labelMaxPx,
+                    fallbackFont: lcdSmallFont(
+                        u: u, size: fGuide))
             }
         }
     }
