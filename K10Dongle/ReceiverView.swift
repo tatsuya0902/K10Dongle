@@ -579,6 +579,32 @@ struct ReceiverView: View {
         return (main, sub.isEmpty ? nil : sub.joined(separator: " "))
     }
 
+    /// ネーム行のネームに使える幅（ピクセル）。右側に出る
+    /// 要素（OFFSET STEP とチャンネル番号）をビットマップで
+    /// 描く場合は、その幅と間隔（8）を行の幅（298）から
+    /// 引いた残りを上限にする。引かないと、長いネームと
+    /// 右側の要素が並んだときに合計が行の幅を超えて右へ
+    /// はみ出す。
+    private var memoryNameMaxPx: Int {
+        var budget = 170
+        if let font = fontStore.font {
+            var reserve = 0
+            if receiverState.offsetStepOn,
+               font.canRender("OFFSET STEP", kind: .label) {
+                reserve += 8 + font.textWidth("OFFSET STEP", kind: .label)
+            }
+            if receiverState.operatingMode == .memory,
+               let number = receiverState.currentChannelNumber {
+                let text = String(format: "%03d", number)
+                if font.canRender(text, kind: .label) {
+                    reserve += 8 + font.textWidth(text, kind: .label)
+                }
+            }
+            budget = min(budget, 298 - reserve)
+        }
+        return budget
+    }
+
     /// 基本表示と入力中表示の共通の骨格（実測の配置）。
     /// 入力中は、周波数の位置に打った桁だけが出て、ネーム行の
     /// 帯に確定・取り消しの案内を出す。
@@ -608,7 +634,7 @@ struct ReceiverView: View {
                     lcdBitmapOrText(receiverState.currentMemoryName ?? " ",
                                     kind: .menu, u: u,
                                     color: Color(white: 0.85),
-                                    maxWidthPx: 170,
+                                    maxWidthPx: memoryNameMaxPx,
                                     fallbackFont: lcdTextFont(
                                         u: u, weight: .medium))
                     Spacer()
@@ -766,6 +792,19 @@ struct ReceiverView: View {
             || receiverState.screen == .setItems
     }
 
+    /// 一覧の題に使える幅（ピクセル）。詳細をビットマップで
+    /// 描く場合は、その表示幅と題との間隔（6）を行の上限
+    /// （置き枠 143 − 右の余白 2 = 141）から引いた残りにする。
+    /// 詳細が無い・ビットマップで描けない場合は従来の上限
+    /// （139）。題と詳細を別々に上限と照らすだけでは、並べた
+    /// 合計が行の幅を超え、右寄せのため超えた分が左へ
+    /// はみ出して題の先頭が切れる（実機で確認）。
+    private func listTitleMaxPx(detail: String?) -> Int {
+        guard let detail, let font = fontStore.font,
+              font.canRender(detail, kind: .menu) else { return 139 }
+        return min(139, 141 - 6 - font.textWidth(detail, kind: .menu))
+    }
+
     /// 一覧の1セル（実測: 帯の高さ23、行の間隔32、選択行は
     /// 反転、非選択行は下端に点線A）。値は右寄せ。
     @ViewBuilder
@@ -783,7 +822,7 @@ struct ReceiverView: View {
             HStack(spacing: 6 * u) {
                 lcdBitmapOrText(row.title, kind: .menu, u: u,
                                 color: selected ? .black : .white,
-                                maxWidthPx: 139,
+                                maxWidthPx: listTitleMaxPx(detail: row.detail),
                                 fallbackFont: lcdTextFont(u: u))
                 if let detail = row.detail {
                     lcdBitmapOrText(detail, kind: .menu, u: u,
