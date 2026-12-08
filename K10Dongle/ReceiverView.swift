@@ -3,11 +3,14 @@ import UniformTypeIdentifiers
 
 /// DJ-X100 の前面パネルに倣ったメイン画面。
 ///
-/// 構成は実機にそろえる: 左端に側面キー（MONI、FUNC）の縦長キー、
-/// その右に表示部（LCD 320×240 の基本表示の再現）と
-/// 4列×4行のキー部。表示部の右端には上ダイヤルの置き換えとして
-/// 縦ドラッグの領域を置く。SCAN の位置は、スキャンの実装方式が
-/// 決まるまで空きにする（押しても動かないキーは置かない）。
+/// 配置は実機の「操作子が上、表示とキーが下」の印象にそろえる:
+/// 画面の上の領域に MONI、FUNC とダイヤルの帯を横に並べ、
+/// その下に表示部（LCD 320×240 の基本表示の再現）と
+/// 4列×4行のキー部を置く。受信機ブロック全体は画面の下寄りに
+/// 配置し、上に余白を作る。ダイヤルは実機の上面ダイヤルの
+/// 置き換えで、横向きの帯を左右にドラッグして回す。
+/// SCAN の位置は、スキャンの実装方式が決まるまで空きにする
+/// （押しても動かないキーは置かない）。
 ///
 /// 操作の状態と遷移は ReceiverState が持ち、この画面は状態を
 /// 描いてキーの入力を渡すだけにする。設定類は前面に出さず、
@@ -35,12 +38,12 @@ struct ReceiverView: View {
     var body: some View {
         ZStack {
             bodyColor.ignoresSafeArea()
-            HStack(alignment: .top, spacing: 10) {
-                sideKeyColumn
-                VStack(spacing: 10) {
-                    lcdSection
-                    keypadSection
-                }
+            VStack(spacing: 8) {
+                // 全体を下寄りに置き、上に余白を作る
+                Spacer(minLength: 16)
+                topControlBand
+                lcdSection
+                keypadSection
             }
             .padding(14)
         }
@@ -143,14 +146,17 @@ struct ReceiverView: View {
             recordingsCount: SessionStore.list().count)
     }
 
-    // MARK: - 側面キー（MONI、FUNC）
+    // MARK: - 上の操作子（MONI、FUNC、ダイヤル）
 
-    private var sideKeyColumn: some View {
-        VStack(spacing: 10) {
+    /// 実機では上面にダイヤル、側面の上寄りに MONI、FUNC が
+    /// 集まっている。その印象に寄せて、表示部の上に横一列の
+    /// 帯として置く。
+    private var topControlBand: some View {
+        HStack(spacing: 8) {
             PanelKey(
                 title: "MONI",
                 subtitle: "SQL",
-                height: 120,
+                height: 48,
                 isActive: receiverState.monitorHeld,
                 onPressDown: { receiverState.pressMoniDown() },
                 onPressUp: { receiverState.pressMoniUp() }
@@ -158,65 +164,61 @@ struct ReceiverView: View {
             PanelKey(
                 title: "FUNC",
                 subtitle: "LOCK",
-                height: 120,
+                height: 48,
                 isActive: receiverState.funcActive || receiverState.keyLocked,
                 onTap: { receiverState.pressFunc() },
                 onLongPress: { receiverState.pressFuncLong() }
             )
-            Spacer()
+            dialBand
         }
-        .frame(width: 44)
     }
 
     // MARK: - 表示部（LCD）
 
     private var lcdSection: some View {
-        ZStack(alignment: .trailing) {
-            RoundedRectangle(cornerRadius: 6)
-                .fill(lcdBackground)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(Color(white: 0.3), lineWidth: 1))
-            Group {
-                if receiverState.screen == .receive
-                    && !receiverState.isEnteringFrequency {
-                    receiveDisplay
-                } else if receiverState.isEnteringFrequency {
-                    entryDisplay
-                } else {
-                    listDisplay
-                }
+        Group {
+            if receiverState.screen == .receive
+                && !receiverState.isEnteringFrequency {
+                receiveDisplay
+            } else if receiverState.isEnteringFrequency {
+                entryDisplay
+            } else {
+                listDisplay
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .padding(.trailing, 30)
-            dialStrip
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
         .aspectRatio(4.0 / 3.0, contentMode: .fit)
+        .background(
+            RoundedRectangle(cornerRadius: 10).fill(lcdBackground))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color(white: 0.3), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
-    /// 上ダイヤルの置き換え。表示部右端の縦ドラッグ領域。
-    /// 上下のドラッグ量に応じてクリック相当の変化を発生させる。
-    private var dialStrip: some View {
-        VStack(spacing: 2) {
-            Image(systemName: "chevron.up")
-                .font(.system(size: 11, weight: .bold))
+    /// 上ダイヤルの置き換え。上の帯に置く横向きのドラッグ領域。
+    /// 左右のドラッグ量に応じてクリック相当の変化を発生させる。
+    private var dialBand: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 12, weight: .bold))
             Text("DIAL")
-                .font(.system(size: 8, weight: .semibold))
-                .rotationEffect(.degrees(90))
-                .frame(width: 10, height: 34)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(2)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12, weight: .bold))
         }
-        .foregroundStyle(Color(white: 0.55))
-        .frame(width: 30)
-        .frame(maxHeight: .infinity)
-        .background(Color(white: 0.10))
-        .contentShape(Rectangle())
+        .foregroundStyle(Color(white: 0.6))
+        .frame(maxWidth: .infinity)
+        .frame(height: 48)
+        .background(keyColor, in: RoundedRectangle(cornerRadius: 10))
+        .contentShape(RoundedRectangle(cornerRadius: 10))
         .gesture(
             DragGesture(minimumDistance: 4)
                 .onChanged { value in
-                    dialDragChanged(value.translation.height)
+                    dialDragChanged(value.translation.width)
                 }
                 .onEnded { _ in dialDragRemainder = 0 }
         )
@@ -226,9 +228,8 @@ struct ReceiverView: View {
     @State private var dialDragRemainder: CGFloat = 0
 
     private func dialDragChanged(_ translation: CGFloat) {
-        // ドラッグの累積からクリック数を出す。上方向が時計回り。
-        let total = -translation
-        let clicks = Int((total - dialDragRemainder) / 26)
+        // ドラッグの累積からクリック数を出す。右方向が時計回り。
+        let clicks = Int((translation - dialDragRemainder) / 26)
         if clicks != 0 {
             dialDragRemainder += CGFloat(clicks) * 26
             receiverState.dial(clicks)
@@ -237,7 +238,7 @@ struct ReceiverView: View {
 
     // 基本表示
     private var receiveDisplay: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             // 最上段: 運用モード、FUNC、ロック、接続状態
             HStack(spacing: 8) {
                 Text(receiverState.operatingMode == .memory ? "MEM" : "VFO")
@@ -268,6 +269,10 @@ struct ReceiverView: View {
                         .foregroundStyle(.white)
                 }
             }
+            // 最上段の下の実線（実機の基本表示どおり）
+            Rectangle()
+                .fill(Color(white: 0.85))
+                .frame(height: 1)
             // MODE / STEP の行
             HStack(spacing: 14) {
                 HStack(spacing: 6) {
@@ -297,26 +302,23 @@ struct ReceiverView: View {
                         .foregroundStyle(.white)
                 }
             }
+            dottedLine
             // ネーム表示（メモリーネーム）
             Text(receiverState.currentMemoryName ?? " ")
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(Color(white: 0.75))
                 .lineLimit(1)
+            dottedLine
+            Spacer(minLength: 2)
             // 周波数表示
             frequencyRow(hz: receiverState.frequencyHz)
-            // BUSY と S メーター
-            HStack(spacing: 10) {
+            // BUSY と S メーター（実機のように横に伸びる帯）
+            HStack(spacing: 8) {
                 busyIndicator
-                HStack(spacing: 2) {
-                    ForEach(0..<12, id: \.self) { index in
-                        Rectangle()
-                            .fill(segmentColor(index))
-                            .frame(width: 9, height: 11)
-                    }
-                }
-                Spacer()
+                meterBand
             }
-            Spacer(minLength: 0)
+            dottedLine
+            Spacer(minLength: 2)
             // 左下: 状態・信号情報
             HStack(spacing: 8) {
                 Text(statusLine)
@@ -334,24 +336,44 @@ struct ReceiverView: View {
         }
     }
 
+    /// 実機の基本表示にある点線の区切り。
+    private var dottedLine: some View {
+        DottedLine()
+            .stroke(Color(white: 0.7),
+                    style: StrokeStyle(lineWidth: 1, dash: [1.5, 3]))
+            .frame(height: 1)
+    }
+
+    /// S メーター。BUSY の右に、幅いっぱいへ伸びる細い
+    /// セグメントの帯で出す（実機の基本表示の形）。
+    private var meterBand: some View {
+        HStack(spacing: 1.5) {
+            ForEach(0..<24, id: \.self) { index in
+                Rectangle()
+                    .fill(segmentColor(index, count: 24))
+                    .frame(height: 8)
+            }
+        }
+    }
+
     private func frequencyRow(hz: Double) -> some View {
         let parts = ReceiverState.frequencyParts(hz)
         return HStack(alignment: .firstTextBaseline, spacing: 3) {
             Spacer()
             Text(parts.integer)
-                .font(.system(size: 44, weight: .semibold, design: .monospaced))
+                .font(.system(size: 50, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.white)
             Text(".")
-                .font(.system(size: 44, weight: .semibold, design: .monospaced))
+                .font(.system(size: 50, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.white)
             Text(parts.fractionHigh)
-                .font(.system(size: 44, weight: .semibold, design: .monospaced))
+                .font(.system(size: 50, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.white)
             Text(parts.fractionLow)
-                .font(.system(size: 26, weight: .semibold, design: .monospaced))
+                .font(.system(size: 30, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.white)
             Text("MHz")
-                .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                .font(.system(size: 15, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.white)
         }
         .lineLimit(1)
@@ -380,8 +402,8 @@ struct ReceiverView: View {
         }
     }
 
-    private func segmentColor(_ index: Int) -> Color {
-        let threshold = Double(index + 1) / 12.0
+    private func segmentColor(_ index: Int, count: Int = 12) -> Color {
+        let threshold = Double(index + 1) / Double(count)
         return streamReceiver.signalLevel >= threshold
             ? .white : Color(white: 0.25)
     }
@@ -690,6 +712,16 @@ private extension Text {
     func lcdLabel() -> some View {
         self.font(.system(size: 11, weight: .semibold, design: .monospaced))
             .foregroundStyle(Color(white: 0.7))
+    }
+}
+
+/// 横方向の1本線。点線の区切りを描くために使う。
+private struct DottedLine: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        return path
     }
 }
 
