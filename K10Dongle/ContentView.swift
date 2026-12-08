@@ -102,6 +102,14 @@ struct ContentView: View {
             .onChange(of: receiverState.monitorHeld) { _, held in
                 streamReceiver.setMonitorHold(held)
             }
+            .onOpenURL { url in
+                // ファイルアプリ等で .json を「K10Dongle で開く」と
+                // ここへ届く。中身の検証で方式データ／フォント
+                // データに振り分けて取り込み、結果は通知に出す
+                // (ドキュメントピッカーを通らない取り込み経路)。
+                receiverState.setNotice(FileImport.importFile(
+                    at: url, packStore: packStore, fontStore: fontStore))
+            }
     }
 
     /// パネルの状態機械へ、方式データで選べるモードを写す。

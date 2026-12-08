@@ -228,10 +228,21 @@ final class ParameterPackStore: ObservableObject {
 
     /// ファイル取り込みで選ばれた JSON を読み込み、Packs フォルダへ控えを残す。
     func importPack(from url: URL) {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         do {
-            let accessing = url.startAccessingSecurityScopedResource()
-            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
             let data = try Data(contentsOf: url)
+            importPack(data: data)
+        } catch {
+            lastError = "方式データを読み込めませんでした: \(error.localizedDescription)"
+        }
+    }
+
+    /// JSON データから取り込む。中身の検証はここで行うので、
+    /// 取り込み経路（ファイル選択、アプリ内フォルダ、「開く」）は
+    /// どれでも同じ結果になる。
+    func importPack(data: Data) {
+        do {
             let pack = try JSONDecoder().decode(ParameterPack.self, from: data)
             guard pack.packFormatVersion == 1 || pack.packFormatVersion == 2 else {
                 lastError = "未対応の方式データ形式です（バージョン: \(pack.packFormatVersion)）"

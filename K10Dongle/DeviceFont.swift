@@ -254,10 +254,21 @@ final class DeviceFontStore: ObservableObject {
 
     /// ファイル取り込みで選ばれた JSON を読み込む。
     func importFont(from url: URL) {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         do {
-            let accessing = url.startAccessingSecurityScopedResource()
-            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
             let data = try Data(contentsOf: url)
+            importFont(data: data)
+        } catch {
+            lastError = "フォントデータを読み込めませんでした: \(error.localizedDescription)"
+        }
+    }
+
+    /// JSON データから取り込む。中身の検証はここで行うので、
+    /// 取り込み経路（ファイル選択、アプリ内フォルダ、「開く」）は
+    /// どれでも同じ結果になる。
+    func importFont(data: Data) {
+        do {
             let decoded = try JSONDecoder().decode(DeviceFontData.self, from: data)
             guard decoded.formatVersion == 1 else {
                 lastError = "未対応のフォントデータ形式です（バージョン: \(decoded.formatVersion)）"

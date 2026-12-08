@@ -26,6 +26,8 @@ struct QuickRecall: Codable, Equatable {
 enum PanelAction: Equatable {
     /// 録音データの一覧で選んだデータを、操作用のシートで開く
     case openRecording(String)
+    /// アプリ内フォルダの一覧で選んだファイル (名前) を取り込む
+    case importFile(String)
     case importPack
     case importFont
     case toggleConnection
@@ -77,6 +79,7 @@ final class ReceiverState: ObservableObject {
         case setItems
         case setValue
         case recordingsList
+        case importFileList
         case sqlAdjust
         case mhzAdjust
         case quickRecallList
@@ -150,7 +153,7 @@ final class ReceiverState: ObservableObject {
     /// 方式データが読み込まれていないときに状態行へ出す文言。
     /// 選べる方式が無い理由と、読み込み先をあわせて伝える。
     static let noPackNotice =
-        "方式データが読み込まれていません。セットモードの「方式データ」から読み込んでください"
+        "方式データが読み込まれていません。セットモードの「方式データ」→「フォルダから読み込み」で読み込んでください"
     /// モード選択が決まったときの依頼先。ContentView が
     /// ParameterPackStore へつなぐ。
     var onStreamModeRequested: ((StreamMode) -> Void)?
@@ -394,6 +397,10 @@ final class ReceiverState: ObservableObject {
             return recordings.map {
                 ListRow(title: $0.title, detail: $0.detail)
             }
+        case .importFileList:
+            return importFiles.map {
+                ListRow(title: $0.name, detail: $0.detail)
+            }
         case .quickRecallList:
             return quickRecalls.keys.sorted().map { digit in
                 let recall = quickRecalls[digit]!
@@ -427,7 +434,7 @@ final class ReceiverState: ObservableObject {
             openScreen(.setCategory, selection: setCategoryIndex)
         case .setValue:
             openScreen(.setItems)
-        case .recordingsList:
+        case .recordingsList, .importFileList:
             openScreen(.setItems)
         case .sqlAdjust:
             openScreen(sqlReturnToSetItems ? .setItems : .receive)
@@ -497,6 +504,11 @@ final class ReceiverState: ObservableObject {
             // 選んだデータは操作用のシートで開く。一覧の画面は
             // 残し、シートを閉じたら一覧に戻る。
             pendingAction = .openRecording(recordings[selectionIndex].id)
+        case .importFileList:
+            // 選んだファイルを取り込む。一覧の画面は残し、
+            // 結果は通知で伝える (方式データとフォントデータの
+            // 両方を続けて取り込めるように)。
+            pendingAction = .importFile(importFiles[selectionIndex].name)
         case .quickRecallList:
             let digits = quickRecalls.keys.sorted()
             applyQuickRecall(digits[selectionIndex])
@@ -603,6 +615,13 @@ final class ReceiverState: ObservableObject {
         var detail: String?
     }
     @Published var recordings: [RecordingRow] = []
+    /// アプリ内フォルダのファイル一覧（1件分）。ReceiverView が
+    /// フォルダの中身を写して渡す（録音データの一覧と同じ作り）。
+    struct ImportFileRow: Equatable {
+        var name: String
+        var detail: String?
+    }
+    @Published var importFiles: [ImportFileRow] = []
     /// 外部への依頼（ReceiverView が実行する）
     @Published private(set) var pendingAction: PanelAction?
     /// 実行結果など、状態行へ一時的に出す文言
@@ -620,6 +639,7 @@ final class ReceiverState: ObservableObject {
             case sql
             case modeSelect
             case recordings
+            case importFiles
         }
     }
 
@@ -654,13 +674,21 @@ final class ReceiverState: ObservableObject {
                              action: .panel(.releaseDongleMode)),
             ]
         case "方式データ":
+            // 取り込みの主経路は、ピッカーを通らない「フォルダ
+            // から読み込み」(ファイルアプリでアプリ内フォルダへ
+            // 入れたファイルを選ぶ) と「K10Dongle で開く」。
+            // ファイル選択 (ピッカー) の2項目は予備として残す。
             return [
-                SettingsItem(title: "読み込み",
-                             detail: nil,
-                             action: .panel(.importPack)),
+                SettingsItem(title: "フォルダから読み込み",
+                             detail: importFiles.isEmpty
+                                ? "ファイルアプリで入れる" : "\(importFiles.count) 件",
+                             action: .importFiles),
                 SettingsItem(title: "方式の切り替え",
                              detail: modeDisplayName,
                              action: .modeSelect),
+                SettingsItem(title: "読み込み",
+                             detail: nil,
+                             action: .panel(.importPack)),
                 SettingsItem(title: "フォントデータ",
                              detail: context.fontName ?? "未読込",
                              action: .panel(.importFont)),
@@ -700,6 +728,8 @@ final class ReceiverState: ObservableObject {
             openScreen(.modeGenre)
         case .recordings:
             openScreen(.recordingsList)
+        case .importFiles:
+            openScreen(.importFileList)
         case .panel(let action):
             pendingAction = action
             if action == .importPack || action == .importFont {

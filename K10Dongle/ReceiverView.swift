@@ -103,6 +103,12 @@ struct ReceiverView: View {
         .onChange(of: recorder.isRecording) { _, _ in
             updateSettingsContext()
         }
+        .onChange(of: receiverState.screen) { _, _ in
+            // 画面が変わるたびにアプリ内フォルダの一覧を取り直す
+            // (ファイルアプリでファイルを入れた直後に開いても、
+            // 古い一覧が残らないように)。
+            updateSettingsContext()
+        }
         .onChange(of: showingRecordings) { _, showing in
             if !showing { updateSettingsContext() }
         }
@@ -122,6 +128,14 @@ struct ReceiverView: View {
         switch action {
         case .openRecording:
             showingRecordings = true
+        case .importFile(let name):
+            // アプリ内フォルダの一覧で選ばれたファイルを取り込む。
+            // 中身の検証で方式データ／フォントデータに振り分け、
+            // 結果は成功・失敗とも通知に出す。
+            let url = FileImport.documentsDirectory
+                .appendingPathComponent(name)
+            receiverState.setNotice(FileImport.importFile(
+                at: url, packStore: packStore, fontStore: fontStore))
         case .importPack:
             importTarget = .pack
             showingImporter = true
@@ -214,6 +228,11 @@ struct ReceiverView: View {
                 detail: session.modeName.isEmpty
                     ? session.sizeText : session.modeName)
         }
+        receiverState.importFiles = FileImport.listDocumentsFiles()
+            .map { entry in
+                ReceiverState.ImportFileRow(
+                    name: entry.name, detail: entry.sizeText)
+            }
     }
 
     // MARK: - 下の操作子（ダイヤルボタン、MONI、FUNC）
@@ -732,7 +751,8 @@ struct ReceiverView: View {
 
     private var isGridScreen: Bool {
         switch receiverState.screen {
-        case .stepSelect, .setCategory, .modeDetail, .recordingsList:
+        case .stepSelect, .setCategory, .modeDetail, .recordingsList,
+             .importFileList:
             return true
         default:
             return false
@@ -970,7 +990,7 @@ struct ReceiverView: View {
     private var guideBackLabel: String {
         switch receiverState.screen {
         case .setCategory, .setItems, .memoryForm, .sqlAdjust,
-             .mhzAdjust, .memoryFormNumber:
+             .mhzAdjust, .memoryFormNumber, .importFileList:
             return "戻る"
         default:
             return "キャンセル"
@@ -1099,6 +1119,7 @@ struct ReceiverView: View {
             return receiverState.memoryForm?.pending == .delete ? "削除" : "書込"
         case .setCategory, .setItems, .setValue: return "SETTING"
         case .recordingsList: return "録音データ"
+        case .importFileList: return "読み込み"
         case .sqlAdjust: return "SQL"
         case .mhzAdjust: return "MHz"
         case .quickRecallList: return "クイックリコール"
