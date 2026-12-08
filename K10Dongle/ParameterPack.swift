@@ -59,6 +59,9 @@ struct T98Parameters: Codable, Equatable {
 struct T61Parameters: Codable, Equatable {
     /// 同期語B（dibit の並び）
     var syncPatternB: [Int]
+    /// 同期語A（dibit の並び。無いパックでは nil。
+    /// 信号トリガー保存の見張り対象にだけ使う）
+    var syncPatternA: [Int]?
     /// 同期語の許容不一致数
     var syncMaxMismatch: Int
     /// フレーム内での同期語の開始位置（dibit 単位）

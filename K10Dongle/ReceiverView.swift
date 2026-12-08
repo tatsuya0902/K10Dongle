@@ -96,7 +96,8 @@ struct ReceiverView: View {
             }
 
             // 受信・保存と直接入力の状態行（バイト数などの数値は情報表示欄へ出す）
-            if streamController.isStreaming || recorder.isRecording || receiverState.isEnteringFrequency {
+            if streamController.isStreaming || recorder.isRecording
+                || streamReceiver.triggerArmed || receiverState.isEnteringFrequency {
                 HStack(spacing: 8) {
                     if streamController.isStreaming {
                         Circle()
@@ -113,6 +114,14 @@ struct ReceiverView: View {
                         Text("保存中")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.red)
+                    }
+                    if streamReceiver.triggerArmed && !streamReceiver.triggerInSegment {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 8, height: 8)
+                        Text("トリガー待機")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
                     }
                     Spacer()
                     if receiverState.isEnteringFrequency {
@@ -200,14 +209,40 @@ struct ReceiverView: View {
             }
             functionKey(title: recorder.isRecording ? "保存停止" : "保存開始") {
                 if recorder.isRecording {
-                    recorder.stop()
+                    // トリガー保存のセッションを開いている最中は、
+                    // 閉じて待機もやめる。
+                    if streamReceiver.triggerInSegment {
+                        streamReceiver.disarmTrigger()
+                    } else {
+                        recorder.stop()
+                    }
                 } else {
+                    // 手動の保存を始めるときは、トリガーの待機を
+                    // やめて手動（全部録る）を優先する。
+                    if streamReceiver.triggerArmed {
+                        streamReceiver.disarmTrigger()
+                    }
                     try? recorder.start(
                         modeName: packStore.currentPack?.displayName,
                         frequencyHz: receiverState.frequencyHz,
                         modeId: packStore.currentPack?.modeId,
                         symbolRateHz: packStore.currentPack?.symbolRateHz,
                         recordSymbolDetail: packStore.currentPack?.t98 != nil)
+                }
+            }
+            // 信号トリガー保存の待機の入り切り。同期語が一致したら
+            // 自動で保存が始まり、途絶えたら閉じる。方式データが
+            // 無いときと、手動の保存中は押せない。
+            functionKey(
+                title: "トリガー",
+                isEnabled: packStore.currentPack != nil
+                    && !(recorder.isRecording && !streamReceiver.triggerInSegment),
+                isSelected: streamReceiver.triggerArmed
+            ) {
+                if streamReceiver.triggerArmed {
+                    streamReceiver.disarmTrigger()
+                } else {
+                    streamReceiver.armTrigger()
                 }
             }
             functionKey(title: "セッション") { onShowSessions() }
@@ -225,6 +260,7 @@ struct ReceiverView: View {
     private func functionKey(
         title: String,
         isEnabled: Bool = true,
+        isSelected: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -236,7 +272,7 @@ struct ReceiverView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 40)
         }
-        .buttonStyle(PanelKeyStyle(background: keyColor))
+        .buttonStyle(PanelKeyStyle(background: isSelected ? selectedKeyColor : keyColor))
         .disabled(!isEnabled)
         .opacity(isEnabled ? 1 : 0.45)
     }
@@ -264,6 +300,10 @@ struct ReceiverView: View {
             }
             infoRow(label: "受信", value: "\(bleManager.receivedByteCount) byte")
             infoRow(label: "保存", value: "\(recorder.recordedByteCount) byte")
+            if streamReceiver.triggerArmed {
+                infoRow(label: "トリガー",
+                        value: streamReceiver.triggerInSegment ? "保存中" : "待機中")
+            }
             if streamReceiver.framesReceived > 0 || streamController.isStreaming
                 || streamController.wantsStreaming {
                 infoRow(label: "受信枠", value: "\(streamReceiver.framesReceived) 枠")

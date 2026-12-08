@@ -15,12 +15,19 @@ import Foundation
 ///
 /// 生バイト列は意味づけせずそのまま残す。枠の切り分けと集計は
 /// StreamReceiver が担い、ここはその結果の書き出しだけを行う。
+///
+/// 保存の種別（recordKind）は meta.json と summary.json に残す。
+/// "manual" は使う人が保存開始を押したもの、"signal" は信号
+/// トリガー保存で自動で始まったもの。
 final class SessionRecorder: ObservableObject {
     static let formatVersion = 1
 
     @Published private(set) var isRecording = false
     @Published private(set) var currentSessionName: String?
     @Published private(set) var recordedByteCount: Int = 0
+
+    /// このセッションの保存の種別（"manual" / "signal"）。
+    private(set) var currentRecordKind = "manual"
 
     /// このセッションで symbols.jsonl（シンボル列の詳細記録）を書くかどうか。
     /// start で決まり、StreamReceiver が参照する。
@@ -53,12 +60,23 @@ final class SessionRecorder: ObservableObject {
 
     func start(modeName: String?, frequencyHz: Double,
                modeId: String? = nil, symbolRateHz: Int? = nil,
-               recordSymbolDetail: Bool = false) throws {
+               recordSymbolDetail: Bool = false,
+               recordKind: String = "manual") throws {
         guard !isRecording else { return }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let name = formatter.string(from: Date())
+        let baseName = formatter.string(from: Date())
+        // 信号トリガー保存では、短い間隔でセッションが続けてできる
+        // ことがある。同名のフォルダが既にある場合は、末尾に番号を
+        // 付けて別のセッションとして分ける（混ざらないように）。
+        var name = baseName
+        var suffix = 2
+        while FileManager.default.fileExists(
+            atPath: Self.sessionsRoot.appendingPathComponent(name).path) {
+            name = "\(baseName)-\(suffix)"
+            suffix += 1
+        }
         let dir = Self.sessionsRoot.appendingPathComponent(name, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
@@ -69,6 +87,7 @@ final class SessionRecorder: ObservableObject {
             "startedAt": ISO8601DateFormatter().string(from: Date()),
             "modeName": modeName ?? "",
             "frequencyHz": frequencyHz,
+            "recordKind": recordKind,
         ]
         if let modeId { meta["modeId"] = modeId }
         if let symbolRateHz { meta["symbolRateHz"] = symbolRateHz }
@@ -95,17 +114,21 @@ final class SessionRecorder: ObservableObject {
         startedAt = Date()
         recordedByteCount = 0
         currentSessionName = name
+        currentRecordKind = recordKind
         isRecording = true
     }
 
     func stop() {
         guard isRecording else { return }
         // 欠け集計は、フォルダを閉じる前に summary.json として残す。
-        if let provider = streamSummaryProvider, let summary = provider(),
-           let dir = sessionDirectory,
-           let data = try? JSONSerialization.data(
-               withJSONObject: summary, options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: dir.appendingPathComponent("summary.json"))
+        // 保存の種別も集計側に混ぜておく。
+        if let provider = streamSummaryProvider, var summary = provider(),
+           let dir = sessionDirectory {
+            summary["recordKind"] = currentRecordKind
+            if let data = try? JSONSerialization.data(
+                withJSONObject: summary, options: [.prettyPrinted, .sortedKeys]) {
+                try? data.write(to: dir.appendingPathComponent("summary.json"))
+            }
         }
         for handle in [streamHandle, chunksHandle, framesHandle, streamFramesHandle,
                        controlFramesHandle, symbolsHandle] {
@@ -121,18 +144,23 @@ final class SessionRecorder: ObservableObject {
         sessionDirectory = nil
         startedAt = nil
         currentSessionName = nil
+        currentRecordKind = "manual"
         isRecording = false
     }
 
     // MARK: - 追記
+    //
+    // 追記メソッドの at は、そのデータが届いた時刻。省略時は今の
+    // 時刻。信号トリガー保存では、セッション開始前に届いていた分を
+    // 後から書き込むため、届いた時刻を渡して tMs の並びを保つ。
 
     /// 輸送層の生バイト列をそのまま追記する。BLE の notify から呼ぶ。
-    func appendTransportData(_ data: Data, rssi: Int?) {
+    func appendTransportData(_ data: Data, rssi: Int?, at date: Date = Date()) {
         guard isRecording, let streamHandle, let chunksHandle, let startedAt else { return }
         streamHandle.write(data)
         recordedByteCount += data.count
         let line: [String: Any] = [
-            "tMs": Int(Date().timeIntervalSince(startedAt) * 1000),
+            "tMs": Int(date.timeIntervalSince(startedAt) * 1000),
             "len": data.count,
             "rssi": (rssi.map { $0 as Any } ?? NSNull()),
         ]
@@ -142,10 +170,10 @@ final class SessionRecorder: ObservableObject {
     /// フレーム単位の記録（後段の復号・再解析用）。
     /// - bits: 硬いビット列（0/1 の並び）
     /// - soft: シンボルごとの信頼度（0〜255、大きいほど確からしい）
-    func appendFrame(bits: [UInt8], soft: [UInt8], rssi: Int?) {
+    func appendFrame(bits: [UInt8], soft: [UInt8], rssi: Int?, at date: Date = Date()) {
         guard isRecording, let framesHandle, let startedAt else { return }
         let line: [String: Any] = [
-            "tMs": Int(Date().timeIntervalSince(startedAt) * 1000),
+            "tMs": Int(date.timeIntervalSince(startedAt) * 1000),
             "bits": bits.map { String($0) }.joined(),
             "soft": soft.map { Int($0) },
             "rssi": (rssi.map { $0 as Any } ?? NSNull()),
@@ -159,10 +187,10 @@ final class SessionRecorder: ObservableObject {
     /// - endPosition: シンボル通算位置（その枠の最後のシンボルまでの累計）
     func appendStreamFrame(seq: UInt16?, endPosition: UInt32?, droppedTotal: UInt32?,
                            symbolCount: Int?, crc: String, payloadLength: Int,
-                           rssi: Int?) {
+                           rssi: Int?, at date: Date = Date()) {
         guard isRecording, let streamFramesHandle, let startedAt else { return }
         var line: [String: Any] = [
-            "tMs": Int(Date().timeIntervalSince(startedAt) * 1000),
+            "tMs": Int(date.timeIntervalSince(startedAt) * 1000),
             "crc": crc,
             "payloadLen": payloadLength,
             "rssi": (rssi.map { $0 as Any } ?? NSNull()),
@@ -180,10 +208,11 @@ final class SessionRecorder: ObservableObject {
     /// 欠けの位置を含めて連続したシンボル列を復元できる。
     /// dibit と信頼度は生の値のまま（意味づけはここではしない）。
     func appendSymbols(seq: UInt16, endPosition: UInt32, droppedTotal: UInt32,
-                       symbols: [(dibit: UInt8, confidence: UInt8)]) {
+                       symbols: [(dibit: UInt8, confidence: UInt8)],
+                       at date: Date = Date()) {
         guard isRecording, let symbolsHandle, let startedAt else { return }
         let line: [String: Any] = [
-            "tMs": Int(Date().timeIntervalSince(startedAt) * 1000),
+            "tMs": Int(date.timeIntervalSince(startedAt) * 1000),
             "seq": Int(seq),
             "pos": Int(endPosition),
             "dropped": Int(droppedTotal),
@@ -198,10 +227,11 @@ final class SessionRecorder: ObservableObject {
     /// 残す。それ以外の種別は種別だけを残す。
     /// - crc: "ok"（X25 一致）／"ffff"（CRC 欄が 0xFFFF で受理）／"ng"（不一致）
     func appendControlFrame(type: UInt16, flag: UInt32?, crc: String,
-                            payloadLength: Int, rssi: Int?) {
+                            payloadLength: Int, rssi: Int?,
+                            at date: Date = Date()) {
         guard isRecording, let controlFramesHandle, let startedAt else { return }
         var line: [String: Any] = [
-            "tMs": Int(Date().timeIntervalSince(startedAt) * 1000),
+            "tMs": Int(date.timeIntervalSince(startedAt) * 1000),
             "type": Int(type),
             "crc": crc,
             "payloadLen": payloadLength,
@@ -229,6 +259,9 @@ struct SessionInfo: Identifiable {
     let symbolRateHz: Int?
     /// symbols.jsonl（シンボル列の詳細記録）があるかどうか
     let hasSymbols: Bool
+    /// 保存の種別（"manual" / "signal"。meta.json に無い古い
+    /// セッションでは空）
+    let recordKind: String
     let totalBytes: Int
 
     var sizeText: String {
@@ -249,6 +282,7 @@ enum SessionStore {
                 var modeName = ""
                 var modeId = ""
                 var symbolRateHz: Int?
+                var recordKind = ""
                 if let files = try? FileManager.default.contentsOfDirectory(
                     at: dir, includingPropertiesForKeys: [.fileSizeKey]) {
                     for file in files {
@@ -260,6 +294,7 @@ enum SessionStore {
                     modeName = meta["modeName"] as? String ?? ""
                     modeId = meta["modeId"] as? String ?? ""
                     symbolRateHz = meta["symbolRateHz"] as? Int
+                    recordKind = meta["recordKind"] as? String ?? ""
                 }
                 let hasSymbols = FileManager.default.fileExists(
                     atPath: dir.appendingPathComponent("symbols.jsonl").path)
@@ -270,6 +305,7 @@ enum SessionStore {
                     modeId: modeId,
                     symbolRateHz: symbolRateHz,
                     hasSymbols: hasSymbols,
+                    recordKind: recordKind,
                     totalBytes: total)
             }
     }
@@ -277,6 +313,19 @@ enum SessionStore {
     /// セッションのフォルダ。
     static func directoryURL(for sessionId: String) -> URL {
         SessionRecorder.sessionsRoot.appendingPathComponent(sessionId, isDirectory: true)
+    }
+
+    /// セッションをフォルダごと削除する。消せたら true。
+    /// 呼び出し側で、録っている最中のセッションは対象にしないこと。
+    @discardableResult
+    static func delete(sessionId: String) -> Bool {
+        let dir = SessionRecorder.sessionsRoot.appendingPathComponent(sessionId, isDirectory: true)
+        do {
+            try FileManager.default.removeItem(at: dir)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// 書き出し用に、セッション内のファイルの一覧（名前順）を返す。

@@ -16,20 +16,32 @@ struct ContentView: View {
         )
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showingSessions) {
-            SessionListView()
+            SessionListView(recorder: recorder)
         }
         .onAppear {
             packStore.restoreLastPack()
-            // 受信の流れ: 生バイト列はそのまま保存し、枠の振り分けは
+            // 受信の流れ: 生バイト列の保存も枠の振り分けも
             // StreamReceiver が担う。
-            bleManager.onReceive = { [weak recorder] data in
-                recorder?.appendTransportData(data, rssi: bleManager.lastRSSI)
+            bleManager.onReceive = { data in
                 streamReceiver.receive(data)
             }
             streamReceiver.recorder = recorder
             streamReceiver.rssiProvider = { bleManager.lastRSSI }
             streamReceiver.onControlResponse = { payload in
                 streamController.handleResponse(payload: payload)
+            }
+            // 信号トリガー保存のセッション開始に要る情報は、
+            // 押された時点ではなく一致した時点の方式データと
+            // 周波数で組み立てる。
+            streamReceiver.triggerSessionProvider = {
+                guard let pack = packStore.currentPack else { return nil }
+                return SignalTrigger.SessionInfo(
+                    modeName: pack.displayName,
+                    frequencyHz: receiverState.frequencyHz,
+                    modeId: pack.modeId,
+                    symbolRateHz: pack.symbolRateHz,
+                    recordSymbolDetail: pack.t98 != nil,
+                    patterns: SignalTrigger.patterns(from: pack))
             }
             streamController.sendPayload = { payload in
                 bleManager.write(DongleProtocol.buildFrame(payload: payload))

@@ -11,11 +11,19 @@ struct SessionListView: View {
     @EnvironmentObject private var packStore: ParameterPackStore
     @EnvironmentObject private var bleManager: BLEManager
     @EnvironmentObject private var streamController: StreamController
+    /// 録っている最中のセッションを削除対象から外すために使う。
+    @ObservedObject var recorder: SessionRecorder
     @State private var sessions: [SessionInfo] = []
     @State private var importingPack = false
     @State private var exportTarget: SessionInfo?
+    @State private var deleteTarget: SessionInfo?
     @State private var dongleModeReleased = false
     @StateObject private var player = AudioPlayer()
+
+    /// そのセッションを今まさに録っている最中かどうか。
+    private func isRecordingNow(_ session: SessionInfo) -> Bool {
+        recorder.isRecording && recorder.currentSessionName == session.id
+    }
 
     var body: some View {
         NavigationStack {
@@ -36,6 +44,9 @@ struct SessionListView: View {
                                         if !session.modeName.isEmpty {
                                             Text(session.modeName)
                                         }
+                                        if session.recordKind == "signal" {
+                                            Text("トリガー保存")
+                                        }
                                         Text(session.sizeText)
                                     }
                                     .font(.caption)
@@ -49,11 +60,29 @@ struct SessionListView: View {
                                 }
                                 .buttonStyle(.borderless)
                                 .accessibilityLabel("書き出し")
+                                if !isRecordingNow(session) {
+                                    Button(role: .destructive) {
+                                        deleteTarget = session
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityLabel("削除")
+                                }
                             }
                             DecodeControls(session: session, player: player)
                             T98ExportControls(session: session)
                         }
                         .padding(.vertical, 4)
+                        .swipeActions(edge: .trailing) {
+                            if !isRecordingNow(session) {
+                                Button(role: .destructive) {
+                                    deleteTarget = session
+                                } label: {
+                                    Label("削除", systemImage: "trash")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -113,7 +142,37 @@ struct SessionListView: View {
             ActivityViewController(
                 items: SessionStore.fileURLs(for: session.id).map { $0 as Any })
         }
+        .confirmationDialog(
+            "このセッションを削除しますか",
+            isPresented: Binding(
+                get: { deleteTarget != nil },
+                set: { if !$0 { deleteTarget = nil } }),
+            titleVisibility: .visible,
+            presenting: deleteTarget
+        ) { session in
+            Button("削除する", role: .destructive) {
+                deleteSession(session)
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: { session in
+            Text("\(session.id) のフォルダごと削除します。元に戻せません。")
+        }
         .onAppear { sessions = SessionStore.list() }
+    }
+
+    /// セッションをフォルダごと削除し、一覧を読み直す。
+    /// 再生中なら先に止める。録っている最中のセッションは
+    /// 呼び出し側で対象から外してある。
+    private func deleteSession(_ session: SessionInfo) {
+        if let playing = player.playingURL,
+           playing.path.hasPrefix(
+               SessionStore.directoryURL(for: session.id).path) {
+            player.stop()
+        }
+        if SessionStore.delete(sessionId: session.id) {
+            sessions = SessionStore.list()
+        }
+        deleteTarget = nil
     }
 }
 

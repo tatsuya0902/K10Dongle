@@ -15,6 +15,15 @@ import Foundation
 /// - それ以外の種別は、壊れた枠として数えず静かに無視する
 ///   （記録には種別だけ残す）
 ///
+/// 輸送層の生バイト列（stream.bin / chunks.jsonl）の書き込みも
+/// ここが担う（届いたチャンクをそのまま SessionRecorder へ渡す）。
+///
+/// 信号トリガー保存もここが担う。待機中は、届いたチャンクと枠を
+/// 時刻順のバッファに残しながら同期語を見張り、一致したら
+/// セッションを始めてバッファの直前分から書き込む。同期語の
+/// 一致が途絶えて一定時間たったらセッションを閉じる
+/// （1送信＝1セッション）。
+///
 /// 欠けの集計は2種類を分けて数える。
 /// - 枠の欠け: 通し番号の飛び。BLE の転送で枠が届かなかった分
 /// - 取りこぼし: 本体側で落としたシンボル。枠内の「落とした累計」の
@@ -31,12 +40,27 @@ final class StreamReceiver: ObservableObject {
     @Published private(set) var bleLostFrames = 0
     @Published private(set) var deviceDroppedSymbols = 0
 
+    /// 信号トリガー保存の待機中かどうか。
+    @Published private(set) var triggerArmed = false
+    /// 信号トリガー保存でセッションを開いている最中かどうか。
+    @Published private(set) var triggerInSegment = false
+
     /// 保存先。ContentView が SessionRecorder をつなぐ。
     weak var recorder: SessionRecorder?
     /// チャンク受信時点の RSSI を返す先。ContentView が BLEManager へつなぐ。
     var rssiProvider: (() -> Int?)?
     /// 種別723の応答の渡し先。ContentView が StreamController へつなぐ。
     var onControlResponse: ((Data) -> Void)?
+    /// トリガー保存のセッション開始に要る情報の供給元。
+    /// ContentView が、現在の方式データと周波数から組み立てて返す。
+    /// セッションを始められない状態（方式データが無い等）では nil。
+    var triggerSessionProvider: (() -> SignalTrigger.SessionInfo?)?
+
+    /// トリガー保存で、ヒットより前にさかのぼって含める時間（秒）。
+    var triggerPreRoll: TimeInterval = 2.0
+    /// トリガー保存で、同期語の一致が途絶えてからセッションを
+    /// 閉じるまでの時間（秒）。
+    var triggerHangTime: TimeInterval = 3.0
 
     private let deframer = DongleDeframer()
 
@@ -71,10 +95,56 @@ final class StreamReceiver: ObservableObject {
     }
     private var sessionBaseline: Baseline?
 
+    // MARK: - トリガー保存のバッファ
+
+    /// バッファに残す1件。recorder へ書けたかどうかを持ち、
+    /// セッション開始時の再生と、その場の書き込みで二重に
+    /// ならないようにする。
+    private final class BufferedItem {
+        enum Kind {
+            case chunk(data: Data, rssi: Int?)
+            case streamFrame(frame: DongleProtocol.StreamFrame,
+                             crcFieldWasFFFF: Bool, payloadLength: Int, rssi: Int?)
+            case streamFrameBadCRC(payloadLength: Int, rssi: Int?)
+            case controlFrame(type: UInt16, flag: UInt32?, crc: String,
+                              payloadLength: Int, rssi: Int?)
+        }
+        let kind: Kind
+        /// 届いた時刻
+        let at: Date
+        /// この件を数える直前のカウンタ（枠の件だけ持つ。
+        /// セッション集計の基準点を、再生の開始位置に合わせるため）
+        let countersBefore: Baseline?
+        var written = false
+
+        init(kind: Kind, at: Date, countersBefore: Baseline?) {
+            self.kind = kind
+            self.at = at
+            self.countersBefore = countersBefore
+        }
+    }
+
+    private var buffer: [BufferedItem] = []
+    private var detector: SyncPatternDetector?
+    private var lastHitAt: Date?
+    private var triggerTimer: Timer?
+    /// トリガー保存のセッションで、再生分とライブ分の時刻の並びを
+    /// そろえるためのずれ（セッション開始時に決める）。
+    private var segmentDateShift: TimeInterval = 0
+
     // MARK: - 受信
 
     func receive(_ data: Data) {
+        let now = Date()
+        let rssi = rssiProvider?()
         captureBaselineIfNeeded()
+        checkTriggerTimeout(now: now)
+        // 輸送層の生バイト列は、枠の処理より先にそのまま残す。
+        let chunk = BufferedItem(kind: .chunk(data: data, rssi: rssi),
+                                 at: now, countersBefore: nil)
+        appendToBuffer(chunk)
+        writeItem(chunk)
+
         var changed = false
         for frame in deframer.feed(data) {
             // まず種別で振り分ける。CRC の数え方と記録先は種別ごとに決まる。
@@ -85,24 +155,35 @@ final class StreamReceiver: ObservableObject {
                     // 種別723の返事は、CRC が合わなくても流しの
                     // CRC 不一致には数えない。中身は信用できないので
                     // 状態としては扱わず、記録だけ残す。
-                    recorder?.appendControlFrame(
-                        type: DongleProtocol.captureControlType, flag: nil,
-                        crc: "ng", payloadLength: frame.payload.count,
-                        rssi: rssiProvider?())
+                    let item = BufferedItem(
+                        kind: .controlFrame(
+                            type: DongleProtocol.captureControlType, flag: nil,
+                            crc: "ng", payloadLength: frame.payload.count,
+                            rssi: rssi),
+                        at: now, countersBefore: nil)
+                    appendToBuffer(item)
+                    writeItem(item)
                 case .some(let other) where other != DongleProtocol.streamType:
                     // それ以外の種別も、壊れた枠として数えず種別だけ残す。
-                    recorder?.appendControlFrame(
-                        type: other, flag: nil, crc: "ng",
-                        payloadLength: frame.payload.count,
-                        rssi: rssiProvider?())
+                    let item = BufferedItem(
+                        kind: .controlFrame(
+                            type: other, flag: nil, crc: "ng",
+                            payloadLength: frame.payload.count, rssi: rssi),
+                        at: now, countersBefore: nil)
+                    appendToBuffer(item)
+                    writeItem(item)
                 default:
                     // 種別 728（と、種別が読めない枠）は従来どおり
                     // 流しの CRC 不一致として数え、記録する。
+                    let before = counterSnapshot()
                     countCRC += 1
-                    recorder?.appendStreamFrame(
-                        seq: nil, endPosition: nil, droppedTotal: nil, symbolCount: nil,
-                        crc: "ng", payloadLength: frame.payload.count,
-                        rssi: rssiProvider?())
+                    detector?.breakContinuity()
+                    let item = BufferedItem(
+                        kind: .streamFrameBadCRC(
+                            payloadLength: frame.payload.count, rssi: rssi),
+                        at: now, countersBefore: before)
+                    appendToBuffer(item)
+                    writeItem(item)
                 }
                 changed = true
                 continue
@@ -111,27 +192,34 @@ final class StreamReceiver: ObservableObject {
             case DongleProtocol.streamType:
                 if let stream = DongleProtocol.parseStreamFrame(payload: frame.payload) {
                     handleStreamFrame(stream, crcFieldWasFFFF: frame.crcFieldWasFFFF,
-                                      payloadLength: frame.payload.count)
+                                      payloadLength: frame.payload.count,
+                                      rssi: rssi, at: now)
                     changed = true
                 }
             case DongleProtocol.captureControlType:
                 // 状態の応答。StreamController がフラグ（+4 の u32）で
                 // 取り込み状態を判定する。記録にもフラグごと残す。
                 onControlResponse?(frame.payload)
-                recorder?.appendControlFrame(
-                    type: DongleProtocol.captureControlType,
-                    flag: DongleProtocol.captureControlFlag(from: frame.payload),
-                    crc: frame.crcFieldWasFFFF ? "ffff" : "ok",
-                    payloadLength: frame.payload.count,
-                    rssi: rssiProvider?())
+                let item = BufferedItem(
+                    kind: .controlFrame(
+                        type: DongleProtocol.captureControlType,
+                        flag: DongleProtocol.captureControlFlag(from: frame.payload),
+                        crc: frame.crcFieldWasFFFF ? "ffff" : "ok",
+                        payloadLength: frame.payload.count, rssi: rssi),
+                    at: now, countersBefore: nil)
+                appendToBuffer(item)
+                writeItem(item)
                 changed = true
             case .some(let other):
                 // それ以外の種別は静かに無視する。記録には種別だけ残す。
-                recorder?.appendControlFrame(
-                    type: other, flag: nil,
-                    crc: frame.crcFieldWasFFFF ? "ffff" : "ok",
-                    payloadLength: frame.payload.count,
-                    rssi: rssiProvider?())
+                let item = BufferedItem(
+                    kind: .controlFrame(
+                        type: other, flag: nil,
+                        crc: frame.crcFieldWasFFFF ? "ffff" : "ok",
+                        payloadLength: frame.payload.count, rssi: rssi),
+                    at: now, countersBefore: nil)
+                appendToBuffer(item)
+                writeItem(item)
             case nil:
                 break
             }
@@ -140,7 +228,8 @@ final class StreamReceiver: ObservableObject {
     }
 
     /// 開始し直しのときに、通し番号と通算位置の追跡をリセットする。
-    /// カウンタもその回の分だけに数え直す。
+    /// カウンタもその回の分だけに数え直す。トリガーのバッファは
+    /// 位置の前提が変わるので空にする。
     func resetTracking() {
         lastSequence = nil
         lastEndPosition = nil
@@ -153,6 +242,8 @@ final class StreamReceiver: ObservableObject {
         countDroppedByPosition = 0
         countDroppedByCounter = 0
         countRewinds = 0
+        buffer = []
+        detector?.breakContinuity()
         publish()
     }
 
@@ -160,13 +251,16 @@ final class StreamReceiver: ObservableObject {
 
     private func handleStreamFrame(_ frame: DongleProtocol.StreamFrame,
                                    crcFieldWasFFFF: Bool,
-                                   payloadLength: Int) {
+                                   payloadLength: Int,
+                                   rssi: Int?, at now: Date) {
+        let countersBefore = counterSnapshot()
         countFrames += 1
         countSymbols += frame.symbolCount
 
         // 通し番号の飛び（BLE 側の欠け）と、本体側の取りこぼしを
         // 分けて数える。重複や古い枠は位置の追跡に混ぜない。
         var trackPosition = true
+        var continuous = true
         if let last = lastSequence {
             let diff = frame.sequence &- last
             if diff == 0 || diff > 0x8000 {
@@ -186,6 +280,7 @@ final class StreamReceiver: ObservableObject {
                 if delta < 0x8000_0000 {
                     droppedDelta = delta
                     countDroppedByCounter += Int(delta)
+                    if delta > 0 { continuous = false }
                 }
             }
             lastDroppedTotal = frame.droppedTotal
@@ -200,43 +295,209 @@ final class StreamReceiver: ObservableObject {
                 if delta != 0 {
                     if delta < 0x8000_0000 {
                         countDroppedByPosition += Int(delta)
+                        continuous = false
                     } else {
                         // 位置が後ろに戻った。数え方を誤らないよう
                         // 欠けには入れず、戻りの件数として分ける。
                         countRewinds += 1
+                        continuous = false
                     }
                 }
             }
             lastEndPosition = frame.symbolEndPosition
         }
 
-        let rssi = rssiProvider?()
-        recorder?.appendStreamFrame(
-            seq: frame.sequence, endPosition: frame.symbolEndPosition,
-            droppedTotal: frame.droppedTotal, symbolCount: frame.symbolCount,
-            crc: crcFieldWasFFFF ? "ffff" : "ok",
-            payloadLength: payloadLength, rssi: rssi)
-        recorder?.appendFrame(bits: frame.bits, soft: frame.soft, rssi: rssi)
-        // 方式が要るセッションでは、通算位置つきの詳細記録も残す
-        // （T98 の書き出しで、欠けの位置を含めて復元するため）。
-        if recorder?.wantsSymbolDetail == true {
-            recorder?.appendSymbols(
-                seq: frame.sequence, endPosition: frame.symbolEndPosition,
-                droppedTotal: frame.droppedTotal, symbols: frame.symbols)
+        let item = BufferedItem(
+            kind: .streamFrame(frame: frame, crcFieldWasFFFF: crcFieldWasFFFF,
+                               payloadLength: payloadLength, rssi: rssi),
+            at: now, countersBefore: countersBefore)
+        appendToBuffer(item)
+
+        // 同期語の見張り。位置が連続している枠の列だけを渡し、
+        // 飛びがあるところでは列を切る。
+        if let detector {
+            if trackPosition {
+                if !continuous { detector.breakContinuity() }
+                let dibits = frame.symbols.map { $0.dibit }
+                if detector.feed(dibits) {
+                    lastHitAt = now
+                    if triggerArmed && !triggerInSegment {
+                        openSegment(hitAt: now)
+                    }
+                }
+            }
         }
+        writeItem(item)
+    }
+
+    // MARK: - バッファと書き込み
+
+    /// バッファへ足し、古い分を落とす。保持するのは、プリロールに
+    /// 少し余裕を足した時間分。
+    private func appendToBuffer(_ item: BufferedItem) {
+        buffer.append(item)
+        pruneBuffer(now: item.at)
+    }
+
+    private func pruneBuffer(now: Date) {
+        let keep = triggerPreRoll + 3.0
+        while let first = buffer.first,
+              now.timeIntervalSince(first.at) > keep {
+            buffer.removeFirst()
+        }
+    }
+
+    /// バッファの1件を recorder へ書く。すでに書いた件と、
+    /// 保存していない間の件は書かない。
+    private func writeItem(_ item: BufferedItem) {
+        guard let recorder, recorder.isRecording, !item.written else { return }
+        let at = item.at.addingTimeInterval(segmentDateShift)
+        switch item.kind {
+        case .chunk(let data, let rssi):
+            recorder.appendTransportData(data, rssi: rssi, at: at)
+        case .streamFrame(let frame, let crcFieldWasFFFF, let payloadLength, let rssi):
+            recorder.appendStreamFrame(
+                seq: frame.sequence, endPosition: frame.symbolEndPosition,
+                droppedTotal: frame.droppedTotal, symbolCount: frame.symbolCount,
+                crc: crcFieldWasFFFF ? "ffff" : "ok",
+                payloadLength: payloadLength, rssi: rssi, at: at)
+            recorder.appendFrame(bits: frame.bits, soft: frame.soft,
+                                 rssi: rssi, at: at)
+            // 方式が要るセッションでは、通算位置つきの詳細記録も残す
+            // （T98 の書き出しで、欠けの位置を含めて復元するため）。
+            if recorder.wantsSymbolDetail {
+                recorder.appendSymbols(
+                    seq: frame.sequence, endPosition: frame.symbolEndPosition,
+                    droppedTotal: frame.droppedTotal, symbols: frame.symbols,
+                    at: at)
+            }
+        case .streamFrameBadCRC(let payloadLength, let rssi):
+            recorder.appendStreamFrame(
+                seq: nil, endPosition: nil, droppedTotal: nil, symbolCount: nil,
+                crc: "ng", payloadLength: payloadLength, rssi: rssi, at: at)
+        case .controlFrame(let type, let flag, let crc, let payloadLength, let rssi):
+            recorder.appendControlFrame(
+                type: type, flag: flag, crc: crc,
+                payloadLength: payloadLength, rssi: rssi, at: at)
+        }
+        item.written = true
+    }
+
+    // MARK: - 信号トリガー保存
+
+    /// トリガー保存の待機を始める。方式データから同期語の
+    /// パターンが組み立てられない場合は始めない（false を返す）。
+    @discardableResult
+    func armTrigger() -> Bool {
+        guard let info = triggerSessionProvider?(),
+              !info.patterns.isEmpty,
+              recorder?.isRecording != true else { return false }
+        detector = SyncPatternDetector(patterns: info.patterns)
+        buffer = []
+        lastHitAt = nil
+        triggerArmed = true
+        triggerTimer?.invalidate()
+        triggerTimer = Timer.scheduledTimer(
+            withTimeInterval: 0.5, repeats: true
+        ) { [weak self] _ in
+            self?.checkTriggerTimeout(now: Date())
+        }
+        return true
+    }
+
+    /// トリガー保存の待機をやめる。セッションを開いている最中なら
+    /// 閉じてからやめる。
+    func disarmTrigger() {
+        if triggerInSegment {
+            closeSegment()
+        }
+        triggerArmed = false
+        triggerTimer?.invalidate()
+        triggerTimer = nil
+        detector = nil
+        buffer = []
+        lastHitAt = nil
+    }
+
+    /// 同期語が一致したので、セッションを始める。開始位置は
+    /// ヒット時刻からプリロール分さかのぼり、バッファの未書き込み
+    /// 分を時刻順に書き込んでから、ライブの書き込みへつなぐ。
+    private func openSegment(hitAt: Date) {
+        guard let recorder, !recorder.isRecording,
+              let info = triggerSessionProvider?() else { return }
+        let cutoff = hitAt.addingTimeInterval(-triggerPreRoll)
+        let replay = buffer.filter { $0.at >= cutoff && !$0.written }
+        do {
+            try recorder.start(
+                modeName: info.modeName,
+                frequencyHz: info.frequencyHz,
+                modeId: info.modeId,
+                symbolRateHz: info.symbolRateHz,
+                recordSymbolDetail: info.recordSymbolDetail,
+                recordKind: "signal")
+        } catch {
+            return
+        }
+        // 集計の基準点は、再生する最初の枠の直前に合わせる。
+        // これで、セッションに書かれた分だけが集計に入る。
+        if let first = replay.first(where: { $0.countersBefore != nil }),
+           let baseline = first.countersBefore {
+            sessionBaseline = baseline
+        }
+        // 時刻の並びを保つため、再生分は最初の件が tMs 0 付近に
+        // なるようずらして書く。ライブ分も同じずらしで続ける。
+        if let first = replay.first {
+            segmentDateShift = Date().timeIntervalSince(first.at)
+        } else {
+            segmentDateShift = 0
+        }
+        for item in replay {
+            writeItem(item)
+        }
+        triggerInSegment = true
+    }
+
+    /// トリガー保存のセッションを閉じる。
+    private func closeSegment() {
+        triggerInSegment = false
+        segmentDateShift = 0
+        recorder?.stop()
+    }
+
+    /// 一致が途絶えてから閉じるまでの時間が過ぎたら閉じる。
+    /// タイマーと、受信の入口の両方から呼ばれる。
+    private func checkTriggerTimeout(now: Date) {
+        guard triggerArmed else { return }
+        if triggerInSegment {
+            // 画面側の操作などで保存が止まっていたら、開いている
+            // 扱いを下ろす。
+            if recorder?.isRecording != true {
+                triggerInSegment = false
+                segmentDateShift = 0
+                return
+            }
+            if let lastHitAt, now.timeIntervalSince(lastHitAt) > triggerHangTime {
+                closeSegment()
+            }
+        }
+        pruneBuffer(now: now)
     }
 
     // MARK: - セッション集計
 
-    private func captureBaselineIfNeeded() {
-        guard recorder?.isRecording == true, sessionBaseline == nil else { return }
-        sessionBaseline = Baseline(
+    private func counterSnapshot() -> Baseline {
+        Baseline(
             frames: countFrames, crc: countCRC, symbols: countSymbols,
             lost: countLost, duplicates: countDuplicates,
             droppedByPosition: countDroppedByPosition,
             droppedByCounter: countDroppedByCounter,
             rewinds: countRewinds,
             discardedBytes: deframer.discardedByteCount)
+    }
+
+    private func captureBaselineIfNeeded() {
+        guard recorder?.isRecording == true, sessionBaseline == nil else { return }
+        sessionBaseline = counterSnapshot()
     }
 
     /// 保存停止時に SessionRecorder から呼ばれる。
