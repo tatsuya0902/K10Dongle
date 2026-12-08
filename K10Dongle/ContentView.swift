@@ -4,6 +4,7 @@ struct ContentView: View {
     @EnvironmentObject private var bleManager: BLEManager
     @EnvironmentObject private var receiverState: ReceiverState
     @EnvironmentObject private var packStore: ParameterPackStore
+    @EnvironmentObject private var fontStore: DeviceFontStore
     @EnvironmentObject private var streamController: StreamController
     @EnvironmentObject private var streamReceiver: StreamReceiver
     @StateObject private var recorder = SessionRecorder()
@@ -13,6 +14,7 @@ struct ContentView: View {
             .preferredColorScheme(.dark)
             .onAppear {
                 packStore.restoreLastPack()
+                fontStore.restoreLastFont()
                 // 受信の流れ: 生バイト列の保存も枠の振り分けも
                 // StreamReceiver が担う。
                 bleManager.onReceive = { data in

@@ -17,9 +17,10 @@ import UniformTypeIdentifiers
 /// 比例させる。要素の位置と大きさは、エミュレータのフレーム
 /// バッファ画像（基本表示、モード選択、ステップ選択、セット
 /// モード、メモリー書込）をピクセル単位で測った実測に基づく。
-/// フォントの字形そのものは iOS の標準フォントでは再現
-/// できないため、大きさは実測の字形の高さに合わせてある
-/// （数字は角の丸い書体、文字は幅の狭い書体）。
+/// 文字は、フォントデータ（実機フォントの字形ビットマップ、
+/// 外付けファイルから読み込む）があればその字形で描き、
+/// 無ければ標準フォントで描く（大きさは実測の字形の高さに
+/// 合わせてある。数字は角の丸い書体、文字は幅の狭い書体）。
 ///
 /// 操作の状態と遷移は ReceiverState が持ち、この画面は状態を
 /// 描いてキーの入力を渡すだけにする。設定類は前面に出さず、
@@ -30,11 +31,13 @@ struct ReceiverView: View {
     @EnvironmentObject private var bleManager: BLEManager
     @EnvironmentObject private var receiverState: ReceiverState
     @EnvironmentObject private var packStore: ParameterPackStore
+    @EnvironmentObject private var fontStore: DeviceFontStore
     @EnvironmentObject private var streamController: StreamController
     @EnvironmentObject private var streamReceiver: StreamReceiver
     @ObservedObject var recorder: SessionRecorder
     @State private var showingRecordings = false
     @State private var importingPack = false
+    @State private var importingFont = false
 
     private let bodyColor = Color(red: 0.07, green: 0.07, blue: 0.08)
     private let keyColor = Color(red: 0.16, green: 0.16, blue: 0.18)
@@ -71,6 +74,16 @@ struct ReceiverView: View {
             }
             updateSettingsContext()
         }
+        .fileImporter(
+            isPresented: $importingFont,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                fontStore.importFont(from: url)
+            }
+            updateSettingsContext()
+        }
         .onReceive(tickTimer) { now in
             receiverState.tick(now: now)
         }
@@ -89,6 +102,9 @@ struct ReceiverView: View {
         .onChange(of: showingRecordings) { _, showing in
             if !showing { updateSettingsContext() }
         }
+        .onChange(of: fontStore.fontName) { _, _ in
+            updateSettingsContext()
+        }
         .onChange(of: receiverState.pendingAction) { _, action in
             guard let action else { return }
             execute(action)
@@ -104,6 +120,8 @@ struct ReceiverView: View {
             showingRecordings = true
         case .importPack:
             importingPack = true
+        case .importFont:
+            importingFont = true
         case .toggleConnection:
             switch bleManager.connectionState {
             case .idle, .bluetoothUnavailable:
@@ -154,6 +172,7 @@ struct ReceiverView: View {
             manualRecording: recorder.isRecording
                 && recorder.currentRecordKind == "manual",
             packName: packStore.currentPack?.displayName,
+            fontName: fontStore.fontName,
             recordingsCount: SessionStore.list().count)
         receiverState.recordings = SessionStore.list().map { session in
             ReceiverState.RecordingRow(
@@ -222,8 +241,9 @@ struct ReceiverView: View {
     // 比例させる。要素の位置と大きさは、エミュレータの
     // フレームバッファ画像からの実測に基づく（測定表は
     // ~/workspace/k10-dongle-verify/LCD-MEASUREMENTS.md）。
-    // フォントの字形そのものは iOS の標準フォントでは再現
-    // できないため、大きさは字形の高さに合わせてある。
+    // 文字はフォントデータがあれば実機フォントの字形で描く
+    // (DeviceFont / BitmapText)。無い場合は標準フォントで、
+    // 大きさは字形の高さに合わせてある。
 
     /// 字形の高さ 16 に対するフォントサイズ（SF の字形の
     /// 高さはサイズの約 0.7 倍のため、実測の字形の高さから
@@ -257,6 +277,27 @@ struct ReceiverView: View {
     private func lcdSmallFont(u: CGFloat, size: CGFloat,
                               weight: Font.Weight = .regular) -> Font {
         .system(size: size * u, weight: weight)
+    }
+
+    /// 実機フォントで描ける文字列はビットマップで描き、字形が
+    /// 無い・幅に収まらない場合は従来の Text に落とす。
+    /// 一覧のセルなど、大きさと色の扱いが共通の場所で使う。
+    @ViewBuilder
+    private func lcdBitmapOrText(_ text: String, kind: DeviceFont.Kind,
+                                 u: CGFloat, color: Color,
+                                 maxWidthPx: Int,
+                                 fallbackFont: Font) -> some View {
+        if let font = fontStore.font, font.canRender(text, kind: kind),
+           font.textWidth(text, kind: kind) <= maxWidthPx {
+            BitmapText(text: text, kind: kind, font: font,
+                       u: u, color: color)
+        } else {
+            Text(text)
+                .font(fallbackFont)
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
     }
 
     /// 実測座標（x, y, 幅, 高さ。単位は 320×240 のピクセル）に
@@ -316,10 +357,15 @@ struct ReceiverView: View {
         }
         placed(u: u, x: 16, y: 9, w: 250, h: 31, alignment: .leading) {
             HStack(spacing: 8 * u) {
-                Text(title)
-                    .font(lcdTitleFont(u: u))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
+                if let font = fontStore.font,
+                   font.canRender(title, kind: .menu) {
+                    BitmapText(text: title, kind: .menu, font: font, u: u)
+                } else {
+                    Text(title)
+                        .font(lcdTitleFont(u: u))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
                 if receiverState.funcActive {
                     Text("FUNC")
                         .font(lcdSmallFont(u: u, size: 13, weight: .bold))
@@ -365,52 +411,60 @@ struct ReceiverView: View {
     @ViewBuilder
     private func modeStepRow(u: CGFloat) -> some View {
         placed(u: u, x: 11, y: 42, w: 48, h: 21, alignment: .leading) {
-            Text("MODE")
-                .font(lcdTextFont(u: u, weight: .medium))
-                .foregroundStyle(.white)
-                .lineLimit(1)
+            lcdBitmapOrText("MODE", kind: .label, u: u, color: .white,
+                            maxWidthPx: 48,
+                            fallbackFont: lcdTextFont(u: u, weight: .medium))
         }
         placed(u: u, x: 95, y: 42, w: 84, h: 21, alignment: .leading) {
-            Text(receiverState.modeDisplayName)
-                .font(lcdTextFont(u: u))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+            lcdBitmapOrText(receiverState.modeDisplayName, kind: .menu,
+                            u: u, color: .white, maxWidthPx: 84,
+                            fallbackFont: lcdTextFont(u: u))
         }
         dots(u: u, x: 182, y: 42, w: 1, h: 21, dot: 1, pitch: 2,
              vertical: true)
         placed(u: u, x: 188, y: 42, w: 48, h: 21, alignment: .leading) {
-            Text("STEP")
-                .font(lcdTextFont(u: u, weight: .medium))
-                .foregroundStyle(.white)
-                .lineLimit(1)
+            lcdBitmapOrText("STEP", kind: .label, u: u, color: .white,
+                            maxWidthPx: 48,
+                            fallbackFont: lcdTextFont(u: u, weight: .medium))
         }
         placed(u: u, x: 236, y: 42, w: 73.5, h: 21, alignment: .trailing) {
-            Text(ReceiverState.stepText(receiverState.effectiveStepHz))
-                .font(lcdTextFont(u: u))
-                .foregroundStyle(.white)
-                .lineLimit(1)
+            lcdBitmapOrText(
+                ReceiverState.stepText(receiverState.effectiveStepHz),
+                kind: .label, u: u, color: .white, maxWidthPx: 73,
+                fallbackFont: lcdTextFont(u: u))
         }
     }
 
     /// 周波数の表示（実測: 大数字の字形 y 106〜150.5・x 開始 21、
     /// 小数字は下端そろえ、MHz は x 275〜）。
+    /// フォントデータがあれば実機フォントで描く。
+    @ViewBuilder
     private func frequencyContent(u: CGFloat, hz: Double) -> some View {
         let parts = ReceiverState.frequencyParts(hz)
-        return HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Text("\(parts.integer).\(parts.fractionHigh)")
-                .font(lcdDigitFont(u: u, size: fDigitBig))
-                .foregroundStyle(.white)
-            Text(parts.fractionLow)
-                .font(lcdDigitFont(u: u, size: fDigitSmall))
-                .foregroundStyle(.white)
-                .padding(.leading, 4 * u)
-            Text("MHz")
-                .font(lcdTextFont(u: u, weight: .medium))
-                .foregroundStyle(.white)
-                .padding(.leading, 6 * u)
+        if let font = fontStore.font,
+           font.canRender(parts.integer + parts.fractionHigh, kind: .huge),
+           font.canRender(parts.fractionLow, kind: .small),
+           font.canRender("MHz", kind: .label) {
+            FrequencyBitmap(integer: parts.integer,
+                            fractionHigh: parts.fractionHigh,
+                            fractionLow: parts.fractionLow,
+                            font: font, u: u)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text("\(parts.integer).\(parts.fractionHigh)")
+                    .font(lcdDigitFont(u: u, size: fDigitBig))
+                    .foregroundStyle(.white)
+                Text(parts.fractionLow)
+                    .font(lcdDigitFont(u: u, size: fDigitSmall))
+                    .foregroundStyle(.white)
+                    .padding(.leading, 4 * u)
+                Text("MHz")
+                    .font(lcdTextFont(u: u, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.leading, 6 * u)
+            }
+            .lineLimit(1)
         }
-        .lineLimit(1)
     }
 
     /// 入力中の桁。打った分だけを左から出す（実機の表示どおり）。
@@ -470,23 +524,25 @@ struct ReceiverView: View {
         } else {
             placed(u: u, x: 11, y: 66, w: 298.5, h: 28, alignment: .leading) {
                 HStack(spacing: 8 * u) {
-                    Text(receiverState.currentMemoryName ?? " ")
-                        .font(lcdTextFont(u: u, weight: .medium))
-                        .foregroundStyle(Color(white: 0.85))
-                        .lineLimit(1)
+                    lcdBitmapOrText(receiverState.currentMemoryName ?? " ",
+                                    kind: .menu, u: u,
+                                    color: Color(white: 0.85),
+                                    maxWidthPx: 170,
+                                    fallbackFont: lcdTextFont(
+                                        u: u, weight: .medium))
                     Spacer()
                     if receiverState.offsetStepOn {
-                        Text("OFFSET STEP")
-                            .font(lcdSmallFont(u: u, size: 13))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
+                        lcdBitmapOrText("OFFSET STEP", kind: .label, u: u,
+                                        color: .white, maxWidthPx: 140,
+                                        fallbackFont: lcdSmallFont(
+                                            u: u, size: 13))
                     }
                     if receiverState.operatingMode == .memory,
                        let number = receiverState.currentChannelNumber {
-                        Text(String(format: "%03d", number))
-                            .font(lcdTextFont(u: u))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
+                        lcdBitmapOrText(String(format: "%03d", number),
+                                        kind: .label, u: u, color: .white,
+                                        maxWidthPx: 40,
+                                        fallbackFont: lcdTextFont(u: u))
                     }
                 }
             }
@@ -496,10 +552,16 @@ struct ReceiverView: View {
         // 周波数（字形の帯 y 106〜151.5）
         placed(u: u, x: 21, y: 103, w: 291, h: 51, alignment: .leading) {
             if entering {
-                Text(entryTypedText)
-                    .font(lcdDigitFont(u: u, size: fDigitBig))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
+                if let font = fontStore.font,
+                   font.canRender(entryTypedText, kind: .huge) {
+                    BitmapText(text: entryTypedText, kind: .huge,
+                               font: font, u: u)
+                } else {
+                    Text(entryTypedText)
+                        .font(lcdDigitFont(u: u, size: fDigitBig))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
             } else {
                 frequencyContent(u: u, hz: receiverState.frequencyHz)
             }
@@ -637,20 +699,19 @@ struct ReceiverView: View {
         }
         placed(u: u, x: x, y: y, w: 143, h: 23, alignment: .trailing) {
             HStack(spacing: 6 * u) {
-                Text(row.title)
-                    .font(lcdTextFont(u: u))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                lcdBitmapOrText(row.title, kind: .menu, u: u,
+                                color: selected ? .black : .white,
+                                maxWidthPx: 139,
+                                fallbackFont: lcdTextFont(u: u))
                 if let detail = row.detail {
-                    Text(detail)
-                        .font(lcdTextFont(u: u, weight: .medium))
-                        .foregroundStyle(selected
-                            ? .black : Color(white: 0.7))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                    lcdBitmapOrText(detail, kind: .menu, u: u,
+                                    color: selected
+                                        ? .black : Color(white: 0.7),
+                                    maxWidthPx: 139,
+                                    fallbackFont: lcdTextFont(
+                                        u: u, weight: .medium))
                 }
             }
-            .foregroundStyle(selected ? .black : .white)
             .padding(.trailing, 2 * u)
         }
     }
@@ -701,10 +762,10 @@ struct ReceiverView: View {
     /// 無いときなど）。理由は通知で伝える。
     private func emptyCell(u: CGFloat, x: CGFloat) -> some View {
         placed(u: u, x: x, y: 59, w: 143, h: 23, alignment: .trailing) {
-            Text("（なし）")
-                .font(lcdTextFont(u: u, weight: .medium))
-                .foregroundStyle(Color(white: 0.6))
-                .lineLimit(1)
+            lcdBitmapOrText("（なし）", kind: .menu, u: u,
+                            color: Color(white: 0.6), maxWidthPx: 139,
+                            fallbackFont: lcdTextFont(
+                                u: u, weight: .medium))
                 .padding(.trailing, 2 * u)
         }
     }
@@ -718,11 +779,10 @@ struct ReceiverView: View {
                          selected: Bool) -> some View {
         if let detail = row.detail {
             placed(u: u, x: 15, y: y, w: 145, h: 23, alignment: .leading) {
-                Text(row.title)
-                    .font(lcdTextFont(u: u, weight: .medium))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                lcdBitmapOrText(row.title, kind: .menu, u: u,
+                                color: .white, maxWidthPx: 145,
+                                fallbackFont: lcdTextFont(
+                                    u: u, weight: .medium))
             }
             if selected {
                 placed(u: u, x: 166, y: y, w: 143, h: 23) {
@@ -733,11 +793,10 @@ struct ReceiverView: View {
                      dot: 1, pitch: 2)
             }
             placed(u: u, x: 166, y: y, w: 143, h: 23, alignment: .trailing) {
-                Text(detail)
-                    .font(lcdTextFont(u: u))
-                    .foregroundStyle(selected ? .black : .white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                lcdBitmapOrText(detail, kind: .menu, u: u,
+                                color: selected ? .black : .white,
+                                maxWidthPx: 139,
+                                fallbackFont: lcdTextFont(u: u))
                     .padding(.trailing, 2 * u)
             }
         } else {
@@ -751,11 +810,10 @@ struct ReceiverView: View {
                      dot: 1, pitch: 2)
             }
             placed(u: u, x: 166, y: y, w: 143, h: 23, alignment: .trailing) {
-                Text(row.title)
-                    .font(lcdTextFont(u: u))
-                    .foregroundStyle(selected ? .black : .white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                lcdBitmapOrText(row.title, kind: .menu, u: u,
+                                color: selected ? .black : .white,
+                                maxWidthPx: 139,
+                                fallbackFont: lcdTextFont(u: u))
                     .padding(.trailing, 2 * u)
             }
         }
@@ -837,11 +895,10 @@ struct ReceiverView: View {
             }
             placed(u: u, x: labelX, y: 199, w: labelW, h: 33,
                    alignment: .leading) {
-                Text(label)
-                    .font(lcdSmallFont(u: u, size: fGuide))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                lcdBitmapOrText(label, kind: .menu, u: u, color: .white,
+                                maxWidthPx: Int(labelW),
+                                fallbackFont: lcdSmallFont(
+                                    u: u, size: fGuide))
             }
         }
     }

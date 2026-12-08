@@ -27,6 +27,7 @@ enum PanelAction: Equatable {
     /// 録音データの一覧で選んだデータを、操作用のシートで開く
     case openRecording(String)
     case importPack
+    case importFont
     case toggleConnection
     case toggleStreaming
     case toggleManualRecording
@@ -41,6 +42,7 @@ struct PanelSettingsContext: Equatable {
     var streaming = false
     var manualRecording = false
     var packName: String? = nil
+    var fontName: String? = nil
     var recordingsCount = 0
 }
 
@@ -659,11 +661,17 @@ final class ReceiverState: ObservableObject {
                 SettingsItem(title: "方式の切り替え",
                              detail: modeDisplayName,
                              action: .modeSelect),
+                SettingsItem(title: "フォントデータ",
+                             detail: context.fontName ?? "未読込",
+                             action: .panel(.importFont)),
             ]
         default: // 確認
             return [
                 SettingsItem(title: "現在の方式データ",
                              detail: context.packName ?? "未読込",
+                             action: .none),
+                SettingsItem(title: "フォントデータ",
+                             detail: context.fontName ?? "未読込",
                              action: .none),
                 SettingsItem(title: "接続状態",
                              detail: context.connectionLabel,
@@ -694,7 +702,7 @@ final class ReceiverState: ObservableObject {
             openScreen(.recordingsList)
         case .panel(let action):
             pendingAction = action
-            if action == .importPack {
+            if action == .importPack || action == .importFont {
                 // ファイル選択はシートで開くので、セットモードは
                 // 抜けてから実行させる。
                 openScreen(.receive)

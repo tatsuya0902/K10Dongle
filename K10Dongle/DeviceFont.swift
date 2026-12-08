@@ -1,0 +1,291 @@
+import Foundation
+
+/// DJ-X100 実機フォントのデータファイルと、その読み込み。
+///
+/// 字形データはファームウェア由来のため、アプリのビルドや
+/// リポジトリには入れず、方式データと同じく外付けの JSON
+/// ファイルとして実行時に読み込む。アプリ側は「フォント
+/// データがあれば実機フォントで描き、無ければ標準フォントで
+/// 描く」という切り替えだけを持つ。
+///
+/// ファイル形式 (formatVersion 1):
+/// - label: 見出し用フォント (セル 10x16、送り 12)
+/// - huge: 周波数の大数字 (セル 25x48、送り 30)
+/// - small: 周波数の小数字 (セル 13x23、送り 17)
+/// - japanese: 日本語フォント (高さ 16、字ごとに幅と送りを持つ)
+/// 字形の rows は表示向きの行データで、16進文字列
+/// (MSB が左端ピクセル) で持つ。
+struct DeviceFontData: Codable, Equatable {
+    var formatVersion: Int
+    /// 画面に出す名前 (例: "DJ-X100")
+    var name: String
+    var label: GlyphSetData
+    var huge: GlyphSetData
+    var small: GlyphSetData
+    var japanese: JapaneseGlyphSetData?
+
+    struct GlyphSetData: Codable, Equatable {
+        var cellWidth: Int
+        var cellHeight: Int
+        var defaultAdvance: Int
+        /// 送りが既定と違う文字 (例: ラベル用フォントの '.')
+        var advanceOverrides: [String: Int]?
+        var glyphs: [String: GlyphData]
+    }
+
+    struct GlyphData: Codable, Equatable {
+        /// 字形ビットマップの幅 (ピクセル)
+        var w: Int
+        /// 行ごとの16進文字列 (MSB が左端ピクセル)
+        var rows: [String]
+    }
+
+    struct JapaneseGlyphSetData: Codable, Equatable {
+        var cellHeight: Int
+        var glyphs: [String: JapaneseGlyphData]
+    }
+
+    struct JapaneseGlyphData: Codable, Equatable {
+        var w: Int
+        var advance: Int
+        var rows: [String]
+    }
+}
+
+/// 復号済みの字形ビットマップ。rows は行ごとのビット列で、
+/// ビット (width-1-x) がピクセル x に対応する。
+struct BitmapGlyph: Equatable {
+    var width: Int
+    var height: Int
+    var rows: [UInt32]
+
+    func pixel(x: Int, y: Int) -> Bool {
+        guard y >= 0, y < height, x >= 0, x < width else { return false }
+        return (rows[y] >> UInt32(width - 1 - x)) & 1 == 1
+    }
+}
+
+/// 1つのフォントセット (ラベル用、大数字、小数字) の実行時表現。
+struct DeviceFontSet {
+    var cellWidth: Int
+    var cellHeight: Int
+    var defaultAdvance: Int
+    private var advanceOverrides: [Character: Int]
+    private var glyphs: [Character: BitmapGlyph]
+
+    init(_ data: DeviceFontData.GlyphSetData) {
+        cellWidth = data.cellWidth
+        cellHeight = data.cellHeight
+        defaultAdvance = data.defaultAdvance
+        advanceOverrides = [:]
+        for (key, value) in data.advanceOverrides ?? [:] {
+            if let ch = key.first, key.count == 1 {
+                advanceOverrides[ch] = value
+            }
+        }
+        glyphs = [:]
+        for (key, glyph) in data.glyphs {
+            guard key.count == 1, let ch = key.first else { continue }
+            glyphs[ch] = Self.decode(glyph)
+        }
+    }
+
+    static func decode(_ glyph: DeviceFontData.GlyphData) -> BitmapGlyph {
+        var rows: [UInt32] = []
+        for hex in glyph.rows {
+            rows.append(UInt32(hex, radix: 16) ?? 0)
+        }
+        return BitmapGlyph(width: glyph.w, height: glyph.rows.count,
+                           rows: rows)
+    }
+
+    func glyph(for ch: Character) -> BitmapGlyph? { glyphs[ch] }
+
+    func advance(for ch: Character) -> Int {
+        advanceOverrides[ch] ?? defaultAdvance
+    }
+
+    /// その文字の字形があるか。
+    func hasGlyph(for ch: Character) -> Bool { glyphs[ch] != nil }
+
+    /// 文字列の全文字に字形があるか。
+    func canRender(_ text: String) -> Bool {
+        !text.isEmpty && text.allSatisfy { glyphs[$0] != nil }
+    }
+
+    /// 送りの合計 (末尾の字の後ろの空白を含む)。
+    func advanceSum(_ text: String) -> Int {
+        text.reduce(0) { $0 + advance(for: $1) }
+    }
+
+    /// 表示幅。末尾の字については、送りではなく字形の幅まで。
+    func textWidth(_ text: String) -> Int {
+        guard let last = text.last, let glyph = glyphs[last] else { return 0 }
+        return advanceSum(text) - advance(for: last) + glyph.width
+    }
+}
+
+/// 日本語フォントの実行時表現。字ごとに幅と送りが違う。
+struct JapaneseFontSet {
+    var cellHeight: Int
+    private var glyphs: [Character: (glyph: BitmapGlyph, advance: Int)]
+
+    init(_ data: DeviceFontData.JapaneseGlyphSetData) {
+        cellHeight = data.cellHeight
+        glyphs = [:]
+        for (key, glyph) in data.glyphs {
+            guard key.count == 1, let ch = key.first else { continue }
+            let bitmap = BitmapGlyph(
+                width: glyph.w, height: glyph.rows.count,
+                rows: glyph.rows.map { UInt32($0, radix: 16) ?? 0 })
+            glyphs[ch] = (bitmap, glyph.advance)
+        }
+    }
+
+    func glyph(for ch: Character) -> BitmapGlyph? { glyphs[ch]?.glyph }
+    func advance(for ch: Character) -> Int? { glyphs[ch]?.advance }
+    func hasGlyph(for ch: Character) -> Bool { glyphs[ch] != nil }
+}
+
+/// 読み込んだフォントデータ一式と、描画に使う取り出し口。
+struct DeviceFont {
+    var name: String
+    var label: DeviceFontSet
+    var huge: DeviceFontSet
+    var small: DeviceFontSet
+    var japanese: JapaneseFontSet?
+
+    init(_ data: DeviceFontData) {
+        name = data.name
+        label = DeviceFontSet(data.label)
+        huge = DeviceFontSet(data.huge)
+        small = DeviceFontSet(data.small)
+        japanese = data.japanese.map { JapaneseFontSet($0) }
+    }
+
+    /// 描画の種類。
+    enum Kind {
+        /// 見出し用フォントだけ
+        case label
+        /// 周波数の大数字
+        case huge
+        /// 周波数の小数字
+        case small
+        /// メニュー用。ASCII は見出し用フォント、それ以外は
+        /// 日本語フォントで描く (どちらも高さ 16)
+        case menu
+    }
+
+    func set(for kind: Kind) -> DeviceFontSet? {
+        switch kind {
+        case .label: return label
+        case .huge: return huge
+        case .small: return small
+        case .menu: return nil
+        }
+    }
+
+    /// その文字をその種類で描けるかと、字形と送り。
+    func glyph(for ch: Character, kind: Kind)
+        -> (glyph: BitmapGlyph, advance: Int)? {
+        switch kind {
+        case .label, .huge, .small:
+            guard let set = set(for: kind),
+                  let glyph = set.glyph(for: ch) else { return nil }
+            return (glyph, set.advance(for: ch))
+        case .menu:
+            if ch.isASCII, let glyph = label.glyph(for: ch) {
+                return (glyph, label.advance(for: ch))
+            }
+            if let jp = japanese, let glyph = jp.glyph(for: ch),
+               let advance = jp.advance(for: ch) {
+                return (glyph, advance)
+            }
+            return nil
+        }
+    }
+
+    /// 文字列の全文字をその種類で描けるか。
+    func canRender(_ text: String, kind: Kind) -> Bool {
+        !text.isEmpty && text.allSatisfy { glyph(for: $0, kind: kind) != nil }
+    }
+
+    /// 文字列の表示幅 (ピクセル)。末尾の字は字形の幅まで。
+    func textWidth(_ text: String, kind: Kind) -> Int {
+        var total = 0
+        var lastAdvance = 0
+        var lastWidth = 0
+        for ch in text {
+            guard let entry = glyph(for: ch, kind: kind) else { return 0 }
+            total += entry.advance
+            lastAdvance = entry.advance
+            lastWidth = entry.glyph.width
+        }
+        return total - lastAdvance + lastWidth
+    }
+
+    /// 文字列の高さ (ピクセル)。
+    func textHeight(kind: Kind) -> Int {
+        switch kind {
+        case .label: return label.cellHeight
+        case .huge: return huge.cellHeight
+        case .small: return small.cellHeight
+        case .menu: return label.cellHeight
+        }
+    }
+}
+
+/// フォントデータの保持と、ファイル取り込みを担う。
+/// 方式データ (ParameterPackStore) と同じ作りで、読み込んだ
+/// ファイルの控えを Documents/Fonts に残し、起動時に復元する。
+final class DeviceFontStore: ObservableObject {
+    @Published private(set) var font: DeviceFont?
+    @Published private(set) var lastError: String?
+
+    /// 画面表示用の名前 (未読込なら nil)。
+    var fontName: String? { font?.name }
+
+    static var fontsDirectory: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return docs.appendingPathComponent("Fonts", isDirectory: true)
+    }
+
+    /// ファイル取り込みで選ばれた JSON を読み込む。
+    func importFont(from url: URL) {
+        do {
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            let data = try Data(contentsOf: url)
+            let decoded = try JSONDecoder().decode(DeviceFontData.self, from: data)
+            guard decoded.formatVersion == 1 else {
+                lastError = "未対応のフォントデータ形式です（バージョン: \(decoded.formatVersion)）"
+                return
+            }
+            try FileManager.default.createDirectory(
+                at: Self.fontsDirectory, withIntermediateDirectories: true)
+            let dest = Self.fontsDirectory.appendingPathComponent("djx100-font.json")
+            try data.write(to: dest, options: .atomic)
+            font = DeviceFont(decoded)
+            lastError = nil
+        } catch {
+            lastError = "フォントデータを読み込めませんでした: \(error.localizedDescription)"
+        }
+    }
+
+    /// 起動時に、前回読み込んだフォントデータがあれば復元する。
+    func restoreLastFont() {
+        guard font == nil,
+              let files = try? FileManager.default.contentsOfDirectory(
+                at: Self.fontsDirectory, includingPropertiesForKeys: [.contentModificationDateKey]),
+              let latest = files
+                .filter({ $0.pathExtension == "json" })
+                .sorted(by: {
+                    ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast)
+                        > ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast)
+                }).first,
+              let data = try? Data(contentsOf: latest),
+              let decoded = try? JSONDecoder().decode(DeviceFontData.self, from: data)
+        else { return }
+        font = DeviceFont(decoded)
+    }
+}
