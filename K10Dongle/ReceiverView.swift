@@ -37,8 +37,7 @@ struct ReceiverView: View {
     @ObservedObject var recorder: SessionRecorder
     @State private var showingRecordings = false
     /// ファイル取り込みの対象。ピッカーは1つだけ置き、対象は
-    /// この状態で振り分ける (fileImporter を同じビューに2つ
-    /// 付けると、片方のピッカーでファイルを選べなくなる)。
+    /// この状態で振り分ける。
     private enum ImportTarget {
         case pack
         case font
@@ -67,47 +66,27 @@ struct ReceiverView: View {
                 bottomControlRow
             }
             .padding(14)
+            // ファイル選択は UIDocumentPickerViewController を
+            // 直接出す。SwiftUI の fileImporter では、ピッカーは
+            // 開いてファイルも見えるのに、タップが選択に結び
+            // つかない症状が実機で出たため (0.21 で確認)。
+            // 録音データのシートとは付けるビューを分けている。
+            .sheet(isPresented: $showingImporter) {
+                DocumentPicker(
+                    contentTypes: [.json, .data, .item],
+                    onPick: { url in
+                        showingImporter = false
+                        handlePickedFile(url)
+                    },
+                    onCancel: {
+                        showingImporter = false
+                    }
+                )
+                .ignoresSafeArea()
+            }
         }
         .sheet(isPresented: $showingRecordings) {
             SessionListView(recorder: recorder)
-        }
-        // 対象形式は広く取る。ファイルの種別判定は端末側の
-        // 保存方法で変わり、.json の指定だけでは対象のファイルが
-        // 選べなくなることがあるため。形式が合っているかは、
-        // 選んだあとにアプリ側の検証で確かめ、結果は必ず
-        // 状態行の通知に出す。
-        .fileImporter(
-            isPresented: $showingImporter,
-            allowedContentTypes: [.json, .data, .item],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let url = urls.first {
-                    switch importTarget {
-                    case .pack:
-                        packStore.importPack(from: url)
-                        if let error = packStore.lastError {
-                            receiverState.setNotice(error)
-                        } else if let pack = packStore.currentPack {
-                            receiverState.setNotice(
-                                "方式データを読み込みました: \(pack.displayName)")
-                        }
-                    case .font:
-                        fontStore.importFont(from: url)
-                        if let error = fontStore.lastError {
-                            receiverState.setNotice(error)
-                        } else if let name = fontStore.fontName {
-                            receiverState.setNotice(
-                                "フォントデータを読み込みました: \(name)")
-                        }
-                    }
-                }
-            case .failure(let error):
-                receiverState.setNotice(
-                    "ファイルを選べませんでした: \(error.localizedDescription)")
-            }
-            updateSettingsContext()
         }
         .onReceive(tickTimer) { now in
             receiverState.tick(now: now)
@@ -186,6 +165,33 @@ struct ReceiverView: View {
         case .releaseDongleMode:
             streamController.releaseDongleMode()
             receiverState.setNotice("ドングル解除を送りました")
+        }
+        updateSettingsContext()
+    }
+
+    /// ファイル選択で選ばれたファイルを、対象に応じて
+    /// 取り込む。結果は成功・失敗とも必ず状態行の通知に出す
+    /// (選んだのに無反応、を無くすため)。形式が合っているかは
+    /// ここでの検証で確かめるので、ピッカー側の対象形式は
+    /// 広く取ってある。
+    private func handlePickedFile(_ url: URL) {
+        switch importTarget {
+        case .pack:
+            packStore.importPack(from: url)
+            if let error = packStore.lastError {
+                receiverState.setNotice(error)
+            } else if let pack = packStore.currentPack {
+                receiverState.setNotice(
+                    "方式データを読み込みました: \(pack.displayName)")
+            }
+        case .font:
+            fontStore.importFont(from: url)
+            if let error = fontStore.lastError {
+                receiverState.setNotice(error)
+            } else if let name = fontStore.fontName {
+                receiverState.setNotice(
+                    "フォントデータを読み込みました: \(name)")
+            }
         }
         updateSettingsContext()
     }
