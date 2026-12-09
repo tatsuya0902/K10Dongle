@@ -89,6 +89,11 @@ struct ContentView: View {
                 streamController.sendPayload = { payload in
                     bleManager.write(DongleProtocol.buildFrame(payload: payload))
                 }
+                // 制御フレーム（種別723、キープアライブを除く）は
+                // 制御用の書き込み（応答あり・1件ずつ）で送る。
+                streamController.sendControlPayload = { payload in
+                    bleManager.writeControl(DongleProtocol.buildFrame(payload: payload))
+                }
                 // 流すモードの保持を、選択中のモードに合わせておく
                 // （開始前なので送信はしない）。
                 streamController.applyStreamMode(packStore.selectedMode)

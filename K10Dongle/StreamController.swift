@@ -57,10 +57,19 @@ import Foundation
 /// - 重要な制御のうち冪等な2つ（動作6＝ドングル解除と
 ///   動作7＝周波数切り替え）は、初回送信に加えて間隔をあけた
 ///   再送を2回まで行う（ControlRetrier が予定を管理する）。
-///   応答なし書き込みはモジュールが忙しいときに黙って捨て
-///   られることがあり、BLE では種別723の返事も戻らないため、
-///   効いたかどうかをアプリからは知る手段がないための安全策。
+///   BLE では種別723の返事が戻らないため、効いたかどうかを
+///   アプリからは知る手段がないための安全策。
 ///   開始（動作1）は手順の一部なので繰り返さない
+/// - 種別723の制御フレーム（キープアライブを除く）は、制御
+///   専用の送信先（sendControlPayload）へ出す。実体は
+///   BLEManager の制御用書き込みで、応答あり書き込みで
+///   1件ずつ順番に送る（同じ iPhone の nRF Connect から
+///   応答ありで送った動作7が届いた実証に合わせた形）。
+///   応答なし書き込み＋汎用キューで送っていた頃は、アプリ
+///   からの動作6・動作7が一度も届かなかった。キープアライブ
+///   （動作 0xFF）は周期送信で、制御の順番を塞がないよう
+///   従来の送信先（sendPayload）のままにする。ハンドシェイク
+///   （種別700）と現状読み取り（種別720）も従来の送信先
 final class StreamController: ObservableObject {
     /// 動作5で送る本番設定。送信間隔は10ms単位で 4（= 40ms）。
     static let settingsIntervalTicks: UInt16 = 4
@@ -88,6 +97,11 @@ final class StreamController: ObservableObject {
 
     /// ペイロードの送信先。ContentView が BLEManager の書き込みへつなぐ。
     var sendPayload: ((Data) -> Void)?
+    /// 制御フレーム（種別723、キープアライブを除く）の送信先。
+    /// ContentView が BLEManager の制御用書き込みへつなぐ。
+    /// 未設定のときは sendPayload で送る（検証ハーネスで
+    /// 送信先を1つだけ差し替えている項目との互換のため）。
+    var sendControlPayload: ((Data) -> Void)?
     /// 開始が押されたときに呼ばれる。受け側の通し番号の追跡を
     /// リセットするために ContentView がつなぐ。
     var onStartRequested: (() -> Void)?
@@ -472,7 +486,7 @@ final class StreamController: ObservableObject {
     private func beginCapture() {
         sendAction(1)
         sendKeepalive(now: Date())
-        sendPayload?(DongleProtocol.captureSettingsPayload(
+        sendControl(DongleProtocol.captureSettingsPayload(
             intervalTicks: Self.settingsIntervalTicks,
             maxPayloadBytes: Self.settingsMaxPayloadBytes))
         if streamMode == .t98 {
@@ -482,7 +496,7 @@ final class StreamController: ObservableObject {
 
     /// 動作8（モード切り替え）を、保持しているモードの引き数で送る。
     private func sendModeSwitch() {
-        sendPayload?(DongleProtocol.captureModePayload(
+        sendControl(DongleProtocol.captureModePayload(
             modeArgument: streamMode.deviceArgument))
     }
 
@@ -496,17 +510,37 @@ final class StreamController: ObservableObject {
             slot: .tune)
     }
 
+    /// 種別723の動作を送る。キープアライブ（動作 0xFF）だけは
+    /// 従来の送信先へ出し、それ以外の制御は制御専用の送信先
+    /// へ出す（周期送信のキープアライブが、応答あり書き込みの
+    /// 順番待ちで制御を塞がないようにするため）。
     private func sendAction(_ action: UInt8) {
-        sendPayload?(DongleProtocol.captureControlPayload(action: action))
+        let payload = DongleProtocol.captureControlPayload(action: action)
+        if action == 0xFF {
+            sendPayload?(payload)
+        } else {
+            sendControl(payload)
+        }
+    }
+
+    /// 制御フレームを制御専用の送信先へ出す。未設定のときは
+    /// 従来の送信先で送る。
+    private func sendControl(_ payload: Data) {
+        if let sendControlPayload {
+            sendControlPayload(payload)
+        } else {
+            sendPayload?(payload)
+        }
     }
 
     // MARK: - 重要な制御の再送
 
     /// 重要な制御フレームを送り、再送予定も登録する。
     /// 初回はその場で送る。再送は ControlRetrier の間隔で、
-    /// タイマーが期限の来た分を送る。
+    /// タイマーが期限の来た分を送る。初回も再送も、制御
+    /// 専用の送信先へ出す。
     private func sendWithRetries(payload: Data, slot: ControlRetrier.Slot) {
-        sendPayload?(payload)
+        sendControl(payload)
         retrier.register(slot: slot, payload: payload, now: Date())
         armRetryTimer()
     }
@@ -528,7 +562,7 @@ final class StreamController: ObservableObject {
     /// 期限が来た再送を送り、次のタイマーを張り直す。
     private func fireDueRetries() {
         for payload in retrier.takeDue(now: Date()) {
-            sendPayload?(payload)
+            sendControl(payload)
         }
         armRetryTimer()
     }

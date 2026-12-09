@@ -91,6 +91,9 @@ final class BLEManager: NSObject, ObservableObject {
     private var readCharacteristic: CBCharacteristic?
     /// 応答なし書き込みの送信キュー（BLEWriteQueue）。
     private let writeQueue = BLEWriteQueue()
+    /// 制御フレーム専用の送信キュー（BLEControlWriteQueue）。
+    /// 応答あり書き込みを1件ずつ順番に送るために使う。
+    private let controlQueue = BLEControlWriteQueue()
     private var rssiTimer: Timer?
     /// 発見した端末の実体（識別子→端末）。一覧で選ばれた
     /// 端末へ接続するために保持する。
@@ -198,14 +201,59 @@ final class BLEManager: NSObject, ObservableObject {
         SavedDeviceStore.load() != nil
     }
 
-    /// fff2 へ書き込む。本体への制御送信はこの関数を通す。
+    /// fff2 へ制御フレームを書き込む。種別723の制御
+    /// （キープアライブを除く）はこの関数を通す。
+    ///
+    /// 送り方は、同じ iPhone の nRF Connect から応答あり
+    /// 書き込みで送った動作7の枠が本体に届いた実証
+    /// （2026-12-09）に合わせる。応答ありで、制御専用キュー
+    /// （BLEControlWriteQueue）を通して1件ずつ順番に送る。
+    /// 応答の完了（didWriteValueFor）で次を出す。
+    /// 応答なし書き込み＋汎用キューで送っていた頃（0.47〜
+    /// 0.50）は、アプリからの動作6・動作7が一度も届かなかった。
+    /// 特性が応答ありに非対応の場合だけ、従来の経路（write）
+    /// へ落とす。未接続で送れない場合も、無言で捨てずに
+    /// 書き込みエラーとして記録する。
+    func writeControl(_ data: Data) {
+        guard peripheral != nil, let writeCharacteristic else {
+            writeErrorCount += 1
+            lastWriteError = "未接続のため制御フレームを送れなかった"
+            return
+        }
+        switch BLEControlWriteSelection.kind(
+            write: writeCharacteristic.properties.contains(.write),
+            writeWithoutResponse: writeCharacteristic.properties
+                .contains(.writeWithoutResponse)) {
+        case .withResponse:
+            controlQueue.enqueue(data)
+            pumpControlQueue()
+        case .withoutResponse:
+            write(data)
+        case nil:
+            writeErrorCount += 1
+            lastWriteError = "書き込みに対応していない特性への送信"
+        }
+    }
+
+    /// 制御専用キューから次のフレームを取り出して、応答あり
+    /// 書き込みで送る。応答待ちの間は beginNext が nil を
+    /// 返すため、同時に2件は出ない。
+    private func pumpControlQueue() {
+        guard let peripheral, let writeCharacteristic else { return }
+        guard let next = controlQueue.beginNext() else { return }
+        peripheral.writeValue(next, for: writeCharacteristic,
+                              type: .withResponse)
+    }
+
+    /// fff2 へ書き込む。制御フレーム以外の送信（キープアライブ、
+    /// ハンドシェイク、メモリ読み取り）はこの関数を通す。
+    /// 制御フレームは writeControl を使うこと。
     ///
     /// 特性が応答なし書き込みに対応していれば応答なしで書く。
-    /// 応答ありは CoreBluetooth の中で1件ずつしか進まず、本体が
-    /// 流しで忙しくて応答が滞ると、後ろの制御（キープアライブや
-    /// ドングル解除）が電話から出ないまま詰まることが実機で
-    /// 確認できているため。応答なしの場合は送信キューへ入れて、
-    /// 相手が受け付けられる分だけ流す（残りは
+    /// 応答ありは CoreBluetooth の中で1件ずつしか進まず、周期
+    /// 送信のキープアライブが後ろの送信を塞がないようにする
+    /// ため。応答なしの場合は送信キューへ入れて、相手が受け
+    /// 付けられる分だけ流す（残りは
     /// peripheralIsReady(toSendWriteWithoutResponse:) で再開）。
     /// 応答なしに対応していない特性だけ、従来どおり応答ありで書く。
     func write(_ data: Data) {
@@ -275,6 +323,7 @@ final class BLEManager: NSObject, ObservableObject {
         writeCharacteristic = nil
         readCharacteristic = nil
         writeQueue.clear()
+        controlQueue.clear()
         restoringConnection = false
         endRSSIPolling()
     }
@@ -536,6 +585,8 @@ extension BLEManager: CBPeripheralDelegate {
     /// 応答あり書き込みの完了通知。エラーがあれば記録に残す。
     /// 以前はこの delegate 自体を実装しておらず、書き込みの
     /// 完了も失敗も見えていなかった。
+    /// 制御フレームはこの完了を合図に、専用キューの次を出す
+    /// （1件ずつ順番に送るため）。
     func peripheral(_ peripheral: CBPeripheral,
                     didWriteValueFor characteristic: CBCharacteristic,
                     error: Error?) {
@@ -543,5 +594,7 @@ extension BLEManager: CBPeripheralDelegate {
             writeErrorCount += 1
             lastWriteError = error.localizedDescription
         }
+        controlQueue.completeInFlight()
+        pumpControlQueue()
     }
 }
