@@ -65,9 +65,9 @@ final class BLEManager: NSObject, ObservableObject {
             return
         }
         connectionState = .scanning
-        // 透過サービスを持つ機器だけを拾う。広告に名前が含まれない場合に備え、
-        // 名前の一致は発見後に判定する。
-        central.scanForPeripherals(withServices: [Self.serviceUUID], options: nil)
+        // 広告パケットにサービス UUID が含まれていないため、絞り込みなしで
+        // 探し、発見後に名前の一致で判定する。
+        central.scanForPeripherals(withServices: nil, options: nil)
     }
 
     func stopScan() {
