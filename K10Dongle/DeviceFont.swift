@@ -8,13 +8,18 @@ import Foundation
 /// データがあれば実機フォントで描き、無ければ標準フォントで
 /// 描く」という切り替えだけを持つ。
 ///
-/// ファイル形式 (formatVersion 1):
+/// ファイル形式 (formatVersion 2):
 /// - label: 見出し用フォント (セル 10x16、送り 12)
 /// - huge: 周波数の大数字 (セル 25x48、送り 30)
 /// - small: 周波数の小数字 (セル 13x23、送り 17)
-/// - japanese: 日本語フォント (高さ 16、字ごとに幅と送りを持つ)
+/// - japanese: 日本語フォント (高さ 20、字ごとに幅と送りを持つ)
 /// 字形の rows は表示向きの行データで、16進文字列
 /// (MSB が左端ピクセル) で持つ。
+///
+/// formatVersion 1 の日本語字形は、取り出しの窓が縦16行
+/// だったため字形の上 4 行が欠けていた。2 ではセル 20 行で
+/// 取り出し直している。1 のファイルは縦の組み立てが合わない
+/// ため、読み込み時に未対応として弾く。
 struct DeviceFontData: Codable, Equatable {
     var formatVersion: Int
     /// 画面に出す名前 (例: "DJ-X100")
@@ -312,56 +317,6 @@ struct DeviceFont {
         return scale >= Self.minFitScale ? scale : nil
     }
 
-    /// 見やすさのための線の広げ量 (字形ピクセル単位、矩形の
-    /// 片側分)。字形データ自体は変えず、描画側 (BitmapText)
-    /// で各ピクセルの矩形をこの量だけ広げて描くための値。
-    /// 実機フォントは上部が点描状に疎らな字が多く、等倍でも
-    /// 細く見えるため、等倍で 0.25 とし、縮小 (fitScale) が
-    /// 掛かるほど大きくする。上限は 0.45 で、字形ピクセル
-    /// 1つ分の隙間が埋まり切らない範囲に収める。送り幅や
-    /// 枠の大きさはこの値では変えない。
-    static func boldExpansion(scale: Double) -> Double {
-        let s = min(max(scale, 0.1), 1.0)
-        return min(0.45, 0.25 / s)
-    }
-
-    /// 斜めの橋渡し埋め。文字列のビットマップ (行優先の
-    /// [Bool]、幅 width、高さ height) について、空き
-    /// ピクセルのうち、上下左右の直角に隣り合う2つ
-    /// (北と東、東と南、南と西、西と北) が立っている
-    /// ものを埋めて返す。
-    ///
-    /// 実機フォントの斜めの線は、角でしか接しない画素の
-    /// 階段でできている。そのまま拡大すると点線に見え、
-    /// 矩形の広げ (boldExpansion) だけでは点と点が
-    /// つながらない。橋渡しのピクセルを埋めると、斜めに
-    /// 隣り合う画素同士が辺でつながり、線として読める。
-    /// 判定は元のビットマップだけを見て1回で行う。
-    /// 埋めたピクセルを元に繰り返すと際限なく広がり、
-    /// 字の内部の空きまで潰れるため、繰り返さない。
-    /// 上下や左右が向かい合う直線の並びには効かない
-    /// ので、口や日の内側のような空きは残る。送り幅や
-    /// 枠の大きさは変えない。
-    static func bridgeFilled(_ cells: [Bool], width: Int,
-                             height: Int) -> [Bool] {
-        guard width > 0, height > 0,
-              cells.count == width * height else { return cells }
-        func at(_ x: Int, _ y: Int) -> Bool {
-            x >= 0 && x < width && y >= 0 && y < height
-                && cells[y * width + x]
-        }
-        var out = cells
-        for y in 0..<height {
-            for x in 0..<width where !cells[y * width + x] {
-                let n = at(x, y - 1), s = at(x, y + 1)
-                let w = at(x - 1, y), e = at(x + 1, y)
-                if (n && e) || (e && s) || (s && w) || (w && n) {
-                    out[y * width + x] = true
-                }
-            }
-        }
-        return out
-    }
 }
 
 /// フォントデータの保持と、ファイル取り込みを担う。
@@ -397,8 +352,8 @@ final class DeviceFontStore: ObservableObject {
     func importFont(data: Data) {
         do {
             let decoded = try JSONDecoder().decode(DeviceFontData.self, from: data)
-            guard decoded.formatVersion == 1 else {
-                lastError = "未対応のフォントデータ形式です（バージョン: \(decoded.formatVersion)）"
+            guard decoded.formatVersion == 2 else {
+                lastError = "未対応のフォントデータ形式です（バージョン: \(decoded.formatVersion)）。日本語の字形がそろった新しいフォントデータを使ってください"
                 return
             }
             try FileManager.default.createDirectory(
@@ -424,7 +379,8 @@ final class DeviceFontStore: ObservableObject {
                         > ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast)
                 }).first,
               let data = try? Data(contentsOf: latest),
-              let decoded = try? JSONDecoder().decode(DeviceFontData.self, from: data)
+              let decoded = try? JSONDecoder().decode(DeviceFontData.self, from: data),
+              decoded.formatVersion == 2
         else { return }
         font = DeviceFont(decoded)
     }

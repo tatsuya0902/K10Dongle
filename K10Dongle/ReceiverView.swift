@@ -518,7 +518,12 @@ struct ReceiverView: View {
                             maxWidthPx: 48,
                             fallbackFont: lcdTextFont(u: u, weight: .medium))
         }
-        placed(u: u, x: 95, y: 45, w: 84, h: 16, alignment: .topLeading) {
+        // 方式の値は日本語フォント (セル 20 行)。実機に
+        // 日本語の値の実例は無いため、字形のインクの
+        // 下端 (セル行 19) が、見出し用フォントの字形の
+        // 下端 (45+15=60) にそろうよう、セル上端を
+        // 41 に置く。
+        placed(u: u, x: 95, y: 41, w: 84, h: 20, alignment: .topLeading) {
             lcdBitmapOrText(receiverState.modeDisplayName, kind: .menu,
                             u: u, color: .white, maxWidthPx: 84,
                             fallbackFont: lcdTextFont(u: u))
@@ -789,11 +794,10 @@ struct ReceiverView: View {
             // 右の縦点線 x 172 の手前まで) に収める。幅が
             // 足りない文字列 (トリガー待機など) は、末尾を
             // 切らずに縮小して全文を出す (lcdBitmapOrText)。
-            // 縦は実測の字形の上端 (1行目 192、2行目 214) に
-            // そろえる。枠 (高さ17) の中央に置くと、等倍でも
-            // 0.5、縮小 (0.6倍) では 3.7 ずれて、字形の上端が
-            // 実機に無い位置から始まる。
-            placed(u: u, x: 96, y: 192, w: 72, h: 16, alignment: .topLeading) {
+            // 縦は実測の行の上端 (1行目 192、2行目 214、
+            // 行の間隔 22) にセルの上端をそろえる。日本語
+            // 字形のセルは 20 行で、間隔 22 の中に入る。
+            placed(u: u, x: 96, y: 192, w: 72, h: 20, alignment: .topLeading) {
                 lcdBitmapOrText(parts.main ?? parts.sub ?? " ",
                                 kind: .menu, u: u,
                                 color: Color(white: 0.9),
@@ -801,7 +805,7 @@ struct ReceiverView: View {
                                 fallbackFont: lcdSmallFont(
                                     u: u, size: fFrame))
             }
-            placed(u: u, x: 96, y: 214, w: 72, h: 16, alignment: .topLeading) {
+            placed(u: u, x: 96, y: 214, w: 72, h: 20, alignment: .topLeading) {
                 lcdBitmapOrText(parts.main != nil ? (parts.sub ?? " ") : " ",
                                 kind: .menu, u: u,
                                 color: Color(white: 0.9),
@@ -866,10 +870,12 @@ struct ReceiverView: View {
         } else {
             dots(u: u, x: x, y: y + 22, w: 143, h: 1, dot: 1, pitch: 2)
         }
-        // 文字の上端は、実機のフレームバッファで測った
-        // 帯の上から +4 (整数位置)。帯 (高さ23) の中央に
-        // 置くと +3.5 になり、実機に無い半単位の位置になる。
-        placed(u: u, x: x, y: y + 4, w: 143, h: 16, alignment: .topTrailing) {
+        // 文字のセル (20行) の上端は、実機のフレーム
+        // バッファで測った帯の上端そのもの (基本表示・
+        // 位置表示・戻る、フォームのラベルと値、格子の
+        // セルで照合済み)。日本語字形はセル 20 行で、
+        // 帯 (高さ23) の中に上から置かれる。
+        placed(u: u, x: x, y: y, w: 143, h: 20, alignment: .topTrailing) {
             HStack(spacing: 6 * u) {
                 lcdBitmapOrText(row.title, kind: .menu, u: u,
                                 color: selected ? .black : .white,
@@ -933,7 +939,7 @@ struct ReceiverView: View {
     /// 選べる項目が無いときの表示（モード詳細で方式データが
     /// 無いときなど）。理由は通知で伝える。
     private func emptyCell(u: CGFloat, x: CGFloat) -> some View {
-        placed(u: u, x: x, y: 63, w: 143, h: 16, alignment: .topTrailing) {
+        placed(u: u, x: x, y: 59, w: 143, h: 20, alignment: .topTrailing) {
             lcdBitmapOrText("（なし）", kind: .menu, u: u,
                             color: Color(white: 0.6), maxWidthPx: 139,
                             fallbackFont: lcdTextFont(
@@ -949,12 +955,11 @@ struct ReceiverView: View {
     private func formRow(u: CGFloat, y: CGFloat,
                          row: ReceiverState.ListRow,
                          selected: Bool) -> some View {
-        // 文字の上端は、実機のフレームバッファで測った
-        // 帯の上から +3 (ラベル、整数位置)。帯 (高さ23) の
-        // 中央に置くと +3.5 になり、実機に無い半単位の
-        // 位置になる。
+        // 文字のセル (20行) の上端は帯の上端そのもの
+        // (一覧と共通。フォームのラベル・値とも実機の
+        // フレームバッファで照合済み)。
         if let detail = row.detail {
-            placed(u: u, x: 15, y: y + 3, w: 145, h: 16, alignment: .topLeading) {
+            placed(u: u, x: 15, y: y, w: 145, h: 20, alignment: .topLeading) {
                 lcdBitmapOrText(row.title, kind: .menu, u: u,
                                 color: .white, maxWidthPx: 145,
                                 fallbackFont: lcdTextFont(
@@ -968,7 +973,7 @@ struct ReceiverView: View {
                 dots(u: u, x: 166, y: y + 22, w: 143, h: 1,
                      dot: 1, pitch: 2)
             }
-            placed(u: u, x: 166, y: y + 3, w: 143, h: 16, alignment: .topTrailing) {
+            placed(u: u, x: 166, y: y, w: 143, h: 20, alignment: .topTrailing) {
                 lcdBitmapOrText(detail, kind: .menu, u: u,
                                 color: selected ? .black : .white,
                                 maxWidthPx: 139,
@@ -985,7 +990,7 @@ struct ReceiverView: View {
                 dots(u: u, x: 166, y: y + 22, w: 143, h: 1,
                      dot: 1, pitch: 2)
             }
-            placed(u: u, x: 166, y: y + 3, w: 143, h: 16, alignment: .topTrailing) {
+            placed(u: u, x: 166, y: y, w: 143, h: 20, alignment: .topTrailing) {
                 lcdBitmapOrText(row.title, kind: .menu, u: u,
                                 color: selected ? .black : .white,
                                 maxWidthPx: 139,
@@ -1076,10 +1081,11 @@ struct ReceiverView: View {
                     }
                 }
             }
-            // ラベルの字形の上端は実測で y 207 (箱の上端
-            // 199 から +8、整数位置)。箱の高さ (33) の中央に
-            // 置くと 207.5 になるため、上端を 207 にそろえる。
-            placed(u: u, x: labelX, y: 207, w: labelW, h: 16,
+            // ラベルのセル (20行) の上端は実測で y 205
+            // (箱の上端 199 から +6)。決定・選択・
+            // キャンセルとも実機のフレームバッファで
+            // 照合済み。
+            placed(u: u, x: labelX, y: 205, w: labelW, h: 20,
                    alignment: .topLeading) {
                 // 実機のキーガイドでは、カタカナは半角の字形で
                 // 描かれる (STEP 選択画面ほか、ガイドに

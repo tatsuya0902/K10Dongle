@@ -6,39 +6,20 @@ import SwiftUI
 /// 1ピクセル分の大きさ。字形のある文字列だけを描き、字形が
 /// 無い場合は呼び出し側が標準フォントに落とす。
 ///
-/// 日本語フォントと見出し用フォントでは、描く前に文字列
-/// 全体のビットマップを組み立て、斜めの橋渡し埋め
-/// (DeviceFont.bridgeFilled) を掛けてから、各ピクセルの
-/// 矩形を少し広げて描く。斜めの線は角でしか接しない画素
-/// の階段でできていて、矩形の広げだけでは点と点が
-/// つながらず点線に見えるため、先にビットマップの段階で
-/// 点をつないでおく。
+/// 字形はデータのまま描く。以前入れていた線の広げ
+/// (太らせ) と斜めの橋渡し埋めは、字形データ側の欠け
+/// (日本語字形の上 4 行) を描画で埋めるための加工だった
+/// ため、データを取り出し直したのに合わせて外した。
+/// 残すのは、字形ピクセルの矩形の縁を端末ピクセルへ
+/// 吸着させる処理だけ。
 struct BitmapText: View {
     var text: String
     var kind: DeviceFont.Kind
     var font: DeviceFont
     var u: CGFloat
     var color: Color = .white
-    /// 呼び出し側が全文を幅に収めるために掛けた縮小率
-    /// (fitScale)。u には既に反映済みで、ここでは線の
-    /// 広げ量を決めるためだけに使う。
-    var scale: CGFloat = 1
 
     @Environment(\.displayScale) private var displayScale
-
-    /// 線の広げ量 (字形ピクセル単位、矩形の片側分)。
-    /// 日本語フォントと見出し用フォントが対象で、周波数の
-    /// 大数字・小数字はもともと太いので広げない。広げた
-    /// 矩形は文字列の枠 (幅 widthPx、高さ heightPx) の
-    /// 内側で止めるため、隣の文字や行へはみ出さない。
-    private var bold: CGFloat {
-        switch kind {
-        case .menu, .label:
-            return CGFloat(DeviceFont.boldExpansion(scale: Double(scale)))
-        case .huge, .small:
-            return 0
-        }
-    }
 
     private var widthPx: Int { font.textWidth(text, kind: kind) }
     /// 描画枠の高さ。種類の高さと、文字列に含まれる字形の
@@ -51,10 +32,7 @@ struct BitmapText: View {
     }
 
     /// 文字列全体のビットマップ (行優先、幅 widthPx、
-    /// 高さ heightPx)。字形を送りの位置に並べて組み立て、
-    /// 日本語フォントと見出し用フォントでは斜めの橋渡し
-    /// 埋めを掛ける。周波数の大数字・小数字はもともと
-    /// 太く、斜めの階段もないので掛けない。
+    /// 高さ heightPx)。字形を送りの位置に並べて組み立てる。
     private var cells: [Bool] {
         var grid = [Bool](repeating: false,
                           count: widthPx * heightPx)
@@ -74,13 +52,7 @@ struct BitmapText: View {
             }
             cursor += entry.advance
         }
-        switch kind {
-        case .menu, .label:
-            return DeviceFont.bridgeFilled(grid, width: widthPx,
-                                           height: heightPx)
-        case .huge, .small:
-            return grid
-        }
+        return grid
     }
 
     var body: some View {
@@ -104,21 +76,12 @@ struct BitmapText: View {
             let grid = cells
             var path = Path()
             for y in 0..<heightPx {
-                // 線を見やすくするため、ピクセルの矩形を
-                // bold の分だけ広げる。広げる範囲は文字列
-                // の枠の内側までで止める (上下左右とも)。
-                let top = max(0, CGFloat(y) - bold)
-                let bottom = min(CGFloat(heightPx),
-                                 CGFloat(y + 1) + bold)
-                let y0 = snap(top * u)
-                let y1 = snap(bottom * u)
+                let y0 = snap(CGFloat(y) * u)
+                let y1 = snap(CGFloat(y + 1) * u)
                 for x in 0..<widthPx
                         where grid[y * widthPx + x] {
-                    let left = max(0, CGFloat(x) - bold)
-                    let right = min(CGFloat(widthPx),
-                                    CGFloat(x + 1) + bold)
-                    let x0 = snap(left * u)
-                    let x1 = snap(right * u)
+                    let x0 = snap(CGFloat(x) * u)
+                    let x1 = snap(CGFloat(x + 1) * u)
                     path.addRect(CGRect(
                         x: x0, y: y0,
                         width: x1 - x0, height: y1 - y0))
@@ -172,8 +135,7 @@ struct MixedBitmapText: View {
             ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                 if segment.isBitmap {
                     BitmapText(text: segment.text, kind: kind,
-                               font: font, u: u * scale, color: color,
-                               scale: scale)
+                               font: font, u: u * scale, color: color)
                 } else {
                     // 標準フォントの文字は、等倍の大きさで置いて
                     // から scaleEffect で縮小し、外側の枠を
