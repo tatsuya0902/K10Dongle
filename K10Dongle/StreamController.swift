@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// 本体からのシンボル列の流し（種別 728 の自発送信）の開始・停止と、
 /// 生存の合図を担う。手順は本体側の確定仕様
@@ -195,6 +198,48 @@ final class StreamController: ObservableObject {
     /// 周波数欄の読み取り先（現用レコード＋0x40）。
     private var stateSyncFrequencyAddress: UInt32 = 0
 
+    /// 720 の magic に使う値。700 のセッション番号
+    /// （handshakePayload の 0x4B313050）にそろえる
+    /// （CLAUDE-REPLY-20261209-2335 の指摘7。720 がセッションを
+    /// 照合している場合に黙って捨てられないため）。
+    static let sessionMagic: UInt32 = 0x4B31_3050
+
+    /// 流しの途絶の見張り（0.58）。BLE では 723 の返事が戻らない
+    /// ため、本体の自動停止（合図の途絶など）を返事で知ることが
+    /// できない（指摘8）。代わりに「受信が途絶えた時間」で判定し、
+    /// streamSilenceLimit を超えたら開始手順を送り直す。
+    static let streamSilenceLimit: TimeInterval = 8.0
+    static let livenessCheckInterval: TimeInterval = 2.0
+    private var livenessTimer: Timer?
+    private var lastActivityAt: Date?
+
+    #if canImport(UIKit)
+    /// 購読成立から開始手順の終わりまでのバックグラウンド実行枠
+    /// （指摘4。バックグラウンドではタイマーが回らず、700・720 の
+    /// 待ちの時間切れが来ないまま開始が出ない形を防ぐ）。
+    private var startupBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    #endif
+
+    private func beginStartupBackgroundTask() {
+        #if canImport(UIKit)
+        endStartupBackgroundTask()
+        startupBackgroundTask = UIApplication.shared.beginBackgroundTask(
+            withName: "k10dongle.startup"
+        ) { [weak self] in
+            self?.endStartupBackgroundTask()
+        }
+        #endif
+    }
+
+    private func endStartupBackgroundTask() {
+        #if canImport(UIKit)
+        if startupBackgroundTask != .invalid {
+            UIApplication.shared.endBackgroundTask(startupBackgroundTask)
+            startupBackgroundTask = .invalid
+        }
+        #endif
+    }
+
     // MARK: - 操作
 
     func startStreaming() {
@@ -203,6 +248,7 @@ final class StreamController: ObservableObject {
         onStartRequested?()
         beginCapture()
         startKeepalive()
+        endStartupBackgroundTask()
     }
 
     func stopStreaming() {
@@ -215,6 +261,7 @@ final class StreamController: ObservableObject {
         retuneRestartPending = false
         autoRestartTimes.removeAll()
         stopKeepalive()
+        endStartupBackgroundTask()
         isStreaming = false
         sendAction(0)
     }
@@ -277,6 +324,7 @@ final class StreamController: ObservableObject {
     /// 電源を入れ直した扱いでまた始める。
     func handleSubscribed() {
         isConnected = true
+        beginStartupBackgroundTask()
         beginHandshake()
     }
 
@@ -291,6 +339,7 @@ final class StreamController: ObservableObject {
         retuneRestartPending = false
         autoRestartTimes.removeAll()
         stopKeepalive()
+        endStartupBackgroundTask()
         isStreaming = false
     }
 
@@ -358,7 +407,7 @@ final class StreamController: ObservableObject {
         stateSyncPending = true
         deviceStateSynced = false
         stateSyncStep = .pointer
-        stateSyncMagic = UInt32.random(in: 0...0x7FFF_FFFF)
+        stateSyncMagic = Self.sessionMagic
         sendPayload?(DongleProtocol.readMemoryPayload(
             address: DongleProtocol.currentRecordPointerAddress,
             length: 4, magic: stateSyncMagic))
@@ -477,22 +526,27 @@ final class StreamController: ObservableObject {
                 // 続いているため）。
                 // （周波数変更に伴う再開始の途中の停止応答は、
                 // retuneRestartPending が立っている間はここへ入らない）
-                autoRestartTimes = autoRestartTimes.filter {
-                    now.timeIntervalSince($0) < Self.autoRestartWindow
-                }
-                if autoRestartTimes.count >= Self.autoRestartLimit {
-                    // 窓の中で上限まで再開しても止まり続ける。
-                    // 暴走とみなして諦め、従来どおり停止状態に
-                    // して、通知で知らせる。
-                    wantsStreaming = false
-                    autoRestartTimes.removeAll()
-                    stopKeepalive()
-                    onAutoRestartGaveUp?()
-                } else {
-                    autoRestartTimes.append(now)
-                    beginCapture()
-                }
+                autoRestart(now: now, reason: "statusFlag0")
             }
+        }
+    }
+
+    /// 意図しない停止からの再開。短時間に繰り返す場合は暴走と
+    /// みなして諦める（従来の handleResponse の処理を切り出した）。
+    private func autoRestart(now: Date, reason: String) {
+        BLELogStore.shared.recordConnection(
+            stage: "stream.autoRestart", detail: reason)
+        autoRestartTimes = autoRestartTimes.filter {
+            now.timeIntervalSince($0) < Self.autoRestartWindow
+        }
+        if autoRestartTimes.count >= Self.autoRestartLimit {
+            wantsStreaming = false
+            autoRestartTimes.removeAll()
+            stopKeepalive()
+            onAutoRestartGaveUp?()
+        } else {
+            autoRestartTimes.append(now)
+            beginCapture()
         }
     }
 
@@ -505,6 +559,9 @@ final class StreamController: ObservableObject {
     /// 流すときは最後に動作8（引き数 1）を続けて送る。順序は
     /// 崩さないこと（動作8は開始の後に送るのが確定仕様）。
     private func beginCapture() {
+        // 開始直後は流しが来るまで少しかかるので、途絶の数え始めを
+        // ここに置く。
+        lastActivityAt = Date()
         sendAction(1)
         sendKeepalive(now: Date())
         sendControl(DongleProtocol.captureSettingsPayload(
@@ -602,12 +659,33 @@ final class StreamController: ObservableObject {
         ) { [weak self] _ in
             self?.sendKeepalive(now: Date())
         }
+        livenessTimer?.invalidate()
+        livenessTimer = Timer.scheduledTimer(
+            withTimeInterval: Self.livenessCheckInterval, repeats: true
+        ) { [weak self] _ in
+            self?.checkStreamLiveness(now: Date())
+        }
+    }
+
+    /// 受信の途絶を見て、流しが止まっていれば開始手順を送り直す。
+    func checkStreamLiveness(now: Date) {
+        guard wantsStreaming, isConnected,
+              !handshakePending, !stateSyncPending,
+              let lastActivityAt else { return }
+        guard now.timeIntervalSince(lastActivityAt)
+                > Self.streamSilenceLimit else { return }
+        isStreaming = false
+        self.lastActivityAt = now
+        autoRestart(now: now, reason: "silence")
     }
 
     private func stopKeepalive() {
         keepaliveTimer?.invalidate()
         keepaliveTimer = nil
         lastKeepaliveAt = nil
+        livenessTimer?.invalidate()
+        livenessTimer = nil
+        lastActivityAt = nil
     }
 
     /// 生存の合図（動作 0xFF）を送り、送った時刻を残す。
@@ -636,6 +714,7 @@ final class StreamController: ObservableObject {
     /// 送る。フォアグラウンドではタイマー（3秒間隔）が先に
     /// 送っているので、ここから送ることはほぼ無い。
     func noteReceivedActivity(now: Date = Date()) {
+        if wantsStreaming { lastActivityAt = now }
         guard wantsStreaming, isConnected else { return }
         if let lastKeepaliveAt,
            now.timeIntervalSince(lastKeepaliveAt)

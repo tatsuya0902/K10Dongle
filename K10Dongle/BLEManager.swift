@@ -8,22 +8,24 @@ import CoreBluetooth
 /// - fff1 = read / fff2 = write / fff3 = notify
 ///
 /// 本体の広告に入っているのは名前だけで、サービス UUID では
-/// 絞れない。名前も将来変わる前提のため、広告の段階では判定
-/// しない。初回は見つかった機器の一覧から本人が選び、接続後
+/// 絞れない。初回は見つかった機器の一覧から本人が選び、接続後
 /// に透過サービスがある端末だけを本体と判定する。判定できた
 /// 端末の識別子は SavedDeviceStore へ保存し、次回以降は
-/// 識別子で取り戻して直接接続する（取り戻せない・接続でき
-/// ない場合は選択式スキャンへ落ちる）。
+/// 識別子で取り戻して直接接続する。
 ///
-/// 受信したバイト列はそのまま SessionRecorder へ渡す。
-/// バイト列の意味づけ（フレームの切り分けや復号）はこの層では行わない。
-///
-/// バックグラウンド対応: Info.plist の UIBackgroundModes
-/// （bluetooth-central）で、画面を閉じても接続と受信を続け
-/// られる。あわせて CBCentralManager に復元用の識別子を渡し、
-/// アプリがシステムに終了させられても、BLE のイベントで
-/// 起こされたときに willRestoreState で接続中だった端末と
-/// 特性を取り戻して購読を再開する。
+/// 0.58 の変更（CLAUDE-REPLY-20261209-2335）:
+/// - 送信は全部「間隔をあけて1件ずつ・応答なし」（PacedWriteQueue）。
+///   応答なしの上限を超える枠（700・720）だけ応答ありで1回送り、
+///   送り直しはしない（指摘1・6）
+/// - 状態の復元は、電源オン（poweredOn）になってから処理する
+///   （指摘2）
+/// - 本人の操作でない切断は、その場で保留接続を張り直す
+///   （指摘3。iOS の接続要求は期限なしで、バックグラウンドでも働く）
+/// - 選び直し・切断のボタンは、切断イベントを待たずにその場で
+///   片付ける（指摘2・5）
+/// - 接続から購読まで10秒の見張り。進まなければ切断して張り直す
+///   （指摘5）
+/// - 節目と状態遷移を全部記録する（指摘10）
 final class BLEManager: NSObject, ObservableObject {
     enum ConnectionState: Equatable {
         case bluetoothUnavailable
@@ -45,8 +47,6 @@ final class BLEManager: NSObject, ObservableObject {
         }
     }
 
-    /// 選択式スキャンで見つかった機器（表示用）。
-    /// 名前は広告名をそのまま使い、判定には使わない。
     struct DiscoveredDevice: Identifiable, Equatable {
         let id: UUID
         var name: String
@@ -54,38 +54,35 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     static let serviceUUID = CBUUID(string: "0000ff12-0000-1000-8000-00805f9b34fb")
-    /// 状態の復元用の識別子。CBCentralManager の生成時に渡す。
     static let restoreIdentifier = "k10dongle.central"
     static let readCharacteristicUUID = CBUUID(string: "0000fff1-0000-1000-8000-00805f9b34fb")
     static let writeCharacteristicUUID = CBUUID(string: "0000fff2-0000-1000-8000-00805f9b34fb")
     static let notifyCharacteristicUUID = CBUUID(string: "0000fff3-0000-1000-8000-00805f9b34fb")
 
-    @Published private(set) var connectionState: ConnectionState = .idle {
-        didSet { refreshConnectionWatchdog() }
-    }
-    /// 直近に読み取れた接続 RSSI（dBm）。チャンク保存時の目安に使う。
+    /// 送信の間隔（秒）。前の送信からこれだけあけて次を出す。
+    static let txSpacing: TimeInterval = 0.15
+    /// 応答ありで送った大きい枠（700・720）の完了待ちの上限（秒）。
+    /// 過ぎても送り直さず、次へ進む。
+    static let longWriteTimeout: TimeInterval = 3.0
+    /// 旧版の定数（検証ハーネスが参照している場合の互換用）。
+    static let controlWriteTimeout: TimeInterval = longWriteTimeout
+    /// 接続（didConnect）から購読成立までの見張り（秒）。
+    static let subscribeTimeout: TimeInterval = 10.0
+    /// 自動再接続の要求が失敗したときに張り直すまでの間（秒）。
+    static let reconnectRetryDelay: TimeInterval = 2.0
+
+    @Published private(set) var connectionState: ConnectionState = .idle
     @Published private(set) var lastRSSI: Int?
-    /// 受信した累計バイト数（表示用）
     @Published private(set) var receivedByteCount: Int = 0
-    /// 選択式スキャンで見つかった機器の一覧（発見順）
     @Published private(set) var discoveredDevices: [DiscoveredDevice] = []
-    /// 選択式スキャンの実行中（候補の棄却でスキャンへ戻る間も
-    /// 含む）。画面側はこの間、一覧を出す。
     @Published private(set) var selectionActive = false
-    /// 書き込みに失敗した累計回数（応答あり書き込みのエラー
-    /// 通知と、書けない特性への送信の分）。送信キューから
-    /// 落とした分は droppedWriteCount に分けて数える。
     @Published private(set) var writeErrorCount: Int = 0
-    /// 直近の書き込みエラーの内容（記録用。画面には出さない）。
     @Published private(set) var lastWriteError: String?
-    /// 送信キューが上限を超えて落としたフレームの累計数。
     @Published private(set) var droppedWriteCount: Int = 0
-    /// 購読まで届いた実績があるかどうか（端末に保存する）。
-    /// アプリがバックグラウンドでシステムに終了させられ、
-    /// 接続も落ちた状態で戻ってきたときに、再接続を試みる
-    /// 根拠にする。本人が切断したときだけ下ろす（相手から
-    /// 切れた場合は残し、戻ってきたときにやり直せるように
-    /// する）。
+    /// 相手から切れて、保留接続で戻るのを待っている間（表示用）。
+    /// connectionState は .connecting。
+    @Published private(set) var waitingForReconnect = false
+
     private(set) var wasConnected = UserDefaults.standard.bool(
         forKey: BLEManager.wasConnectedDefaultsKey)
     static let wasConnectedDefaultsKey = "wasConnectedToDevice"
@@ -95,60 +92,37 @@ final class BLEManager: NSObject, ObservableObject {
         UserDefaults.standard.set(value, forKey: Self.wasConnectedDefaultsKey)
     }
 
-    /// notify で届いたバイト列を受け取る先。ContentView が SessionRecorder をつなぐ。
     var onReceive: ((Data) -> Void)?
-    /// 本人が選んだ機器に透過サービスが無く、候補を棄却した
-    /// ときの通知先。画面側が「違います」の表示に使う。
     var onCandidateRejected: (() -> Void)?
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var writeCharacteristic: CBCharacteristic?
     private var readCharacteristic: CBCharacteristic?
-    /// 応答なし書き込みの送信キュー（BLEWriteQueue）。
-    private let writeQueue = BLEWriteQueue()
-    /// 制御フレーム専用の送信キュー（BLEControlWriteQueue）。
-    /// 応答あり書き込みを1件ずつ順番に送るために使う。
-    private let controlQueue = BLEControlWriteQueue()
-    /// 制御書き込みの応答待ちの制限時間（秒）。この時間内に
-    /// didWriteValueFor が戻らなければ、書き込みが失敗した
-    /// ものとして専用キュー側の送り直しへ進める。完了が
-    /// 戻らない1件で、後ろの制御全部が止まり続ける形を
-    /// なくすため（0.53 の回帰対策）。
-    static let controlWriteTimeout: TimeInterval = 3.0
-    private var controlWriteTimer: Timer?
-    /// 接続の進み具合の見張りのタイマー。.connecting /
-    /// .connected の間だけ張り、制限時間内に次の状態へ
-    /// 進まなければ connectionWatchdogFired が接続試行を
-    /// 取り消して未接続へ戻す。
-    private var connectionWatchdogTimer: Timer?
-    /// 復元で引き受けた接続試行を取り消した相手の識別子。
-    /// 取り消しへの切断コールバックが後から来たら、識別子
-    /// で照合して飲み込む（新しい試行や選択式スキャンが
-    /// 既に進んでいるため、既定の切断処理で巻き戻さない）。
-    /// 接続が成立するか失敗したら印は下ろす。
-    private var restoreCancelTargetID: UUID?
+
+    /// 送信キュー（間隔をあけて1件ずつ）。
+    private let txQueue = PacedWriteQueue()
+    private var paceTimer: Timer?
+    private var lastTxAt: Date?
+    /// 応答ありで送った大きい枠の完了待ち（1件だけ）。
+    private var longWriteFrame: Data?
+    private var longWriteTimer: Timer?
+
     private var rssiTimer: Timer?
-    /// 発見した端末の実体（識別子→端末）。一覧で選ばれた
-    /// 端末へ接続するために保持する。
+    private var subscribeWatchdog: Timer?
+
     private var discoveredPeripherals: [UUID: CBPeripheral] = [:]
-    /// 一覧で選ばれた候補を確認中（サービスの有無で判定する）
     private var verifyingCandidate = false
-    /// 保存済みの識別子で直接接続を試行中
     private var connectingSavedDevice = false
-    /// 候補の棄却として切断した（切断イベントでスキャンへ戻す）
     private var rejectingCandidate = false
-    /// 保存済み端末の確認が失敗し、切断イベントで選択式
-    /// スキャンへ落ちる
     private var fallbackToSelectionOnDisconnect = false
-    /// 本人の操作による切断（切断イベントで未接続へ戻す）
-    private var userInitiatedDisconnect = false
-    /// 状態の復元で引き受けた接続を確認中。サービスの確認が
-    /// 取れたら識別子を保存し直し、取れなければ切断して
-    /// 未接続へ戻す。
     private var restoringConnection = false
-    /// 選び直しの切断（切断イベントで選択式スキャンを始める）
-    private var reselectAfterDisconnect = false
+    /// willRestoreState で受け取り、poweredOn で処理する端末。
+    private var pendingRestore: CBPeripheral?
+    /// スキャン中だった形跡だけで復元された（poweredOn でスキャンし直す）。
+    private var pendingScanRestore = false
+    /// こちらで片付け済みの端末。後から来た切断イベントは無視する。
+    private var ignoreDisconnectFor: UUID?
 
     override init() {
         super.init()
@@ -158,15 +132,60 @@ final class BLEManager: NSObject, ObservableObject {
                         Self.restoreIdentifier])
     }
 
+    // MARK: - 記録
+
+    private func log(_ stage: String, _ detail: String? = nil,
+                     error: Error? = nil) {
+        BLELogStore.shared.recordConnection(
+            stage: stage, detail: detail,
+            error: error?.localizedDescription)
+    }
+
+    private func setState(_ newState: ConnectionState, _ reason: String) {
+        if connectionState != newState {
+            log("state", "\(connectionState)->\(newState) \(reason)")
+        }
+        connectionState = newState
+    }
+
+    private static func describe(_ state: CBManagerState) -> String {
+        switch state {
+        case .unknown: return "unknown"
+        case .resetting: return "resetting"
+        case .unsupported: return "unsupported"
+        case .unauthorized: return "unauthorized"
+        case .poweredOff: return "poweredOff"
+        case .poweredOn: return "poweredOn"
+        @unknown default: return "other"
+        }
+    }
+
+    private static func describe(_ state: CBPeripheralState) -> String {
+        switch state {
+        case .disconnected: return "disconnected"
+        case .connecting: return "connecting"
+        case .connected: return "connected"
+        case .disconnecting: return "disconnecting"
+        @unknown default: return "other"
+        }
+    }
+
     // MARK: - 操作
 
-    /// 「接続する」の入口。保存済みの識別子があれば、その
-    /// 端末を取り戻して直接接続を試みる。取り戻せなければ
-    /// 選択式スキャンへ進む。保存が無ければ選択式スキャン。
     func startScan() {
+        log("op.startScan",
+            "central=\(Self.describe(central.state)) state=\(connectionState)")
         guard central.state == .poweredOn else {
-            connectionState = .bluetoothUnavailable
+            setState(.bluetoothUnavailable, "startScan:notPoweredOn")
             return
+        }
+        switch connectionState {
+        case .connecting, .connected, .subscribed:
+            // 接続処理が進行中（見張り・保留接続がある）なので重ねない。
+            log("op.startScan.ignored", "\(connectionState)")
+            return
+        default:
+            break
         }
         switch SavedDeviceStore.plan(
             savedIdentifier: SavedDeviceStore.load()) {
@@ -174,12 +193,12 @@ final class BLEManager: NSObject, ObservableObject {
             if let saved = central.retrievePeripherals(
                 withIdentifiers: [identifier]).first {
                 peripheral = saved
+                saved.delegate = self
                 connectingSavedDevice = true
-                connectionState = .connecting
-                BLELogStore.shared.recordConnection(
-                    stage: "connecting", detail: "savedDevice")
+                setState(.connecting, "savedDevice")
                 central.connect(saved, options: nil)
             } else {
+                log("op.startScan.retrieveFailed")
                 beginSelectionScan()
             }
         case .selection:
@@ -188,200 +207,178 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     func stopScan() {
+        log("op.stopScan")
         central.stopScan()
         selectionActive = false
         if connectionState == .scanning {
-            connectionState = .idle
-            BLELogStore.shared.recordConnection(stage: "scanStop")
+            setState(.idle, "stopScan")
         }
     }
 
+    /// 本人の切断。切断イベントを待たずにその場で片付ける。
     func disconnect() {
+        log("op.disconnect", "state=\(connectionState)")
         setWasConnected(false)
-        BLELogStore.shared.recordConnection(stage: "disconnectRequested")
-        if let peripheral {
-            userInitiatedDisconnect = true
-            central.cancelPeripheralConnection(peripheral)
-        }
         selectionActive = false
+        central.stopScan()
+        abandonCurrentPeripheral()
+        resetFlags()
+        setState(.idle, "userDisconnect")
     }
 
-    /// フォアグラウンドへ戻ってきたときに ContentView から
-    /// 呼ばれる。購読していた実績があるのに未接続へ落ちて
-    /// いたら、保存済み端末への直接接続からやり直す
-    /// （startScan が識別子で取り戻す）。接続中・接続処理中・
-    /// 実績が無いときは何もしない。
-    /// バックグラウンドで切れた接続は、戻ってきたときに
-    /// ここでしか回復のきっかけが無かった（従来は scenePhase
-    /// の変化で何もしていなかった）。
     func reconnectIfNeeded() {
+        log("op.reconnectIfNeeded",
+            "wasConnected=\(wasConnected) state=\(connectionState)")
         guard wasConnected, connectionState == .idle else { return }
         startScan()
     }
 
-    /// 一覧で選ばれた機器へ接続し、透過サービスの有無で
-    /// 本体かどうかを確認する。
     func connectToDevice(id: UUID) {
+        log("op.connectToDevice")
         guard selectionActive,
               let target = discoveredPeripherals[id] else { return }
         central.stopScan()
         selectionActive = false
         peripheral = target
+        target.delegate = self
         verifyingCandidate = true
-        connectionState = .connecting
-        BLELogStore.shared.recordConnection(
-            stage: "connecting", detail: "selected")
+        setState(.connecting, "selected")
         central.connect(target, options: nil)
     }
 
     /// 保存した識別子を消して、選択式スキャンから選び直す。
-    /// 接続中なら切断してからスキャンを始める。
+    /// 切断イベントを待たずにその場でスキャンへ進む。
     func reselectDevice() {
+        log("op.reselect", "state=\(connectionState)")
         setWasConnected(false)
         SavedDeviceStore.clear()
-        if let peripheral,
-           connectionState == .connecting
-            || connectionState == .connected
-            || connectionState == .subscribed {
-            reselectAfterDisconnect = true
-            BLELogStore.shared.recordConnection(
-                stage: "reselect", detail: "afterDisconnect")
-            central.cancelPeripheralConnection(peripheral)
-        } else {
-            BLELogStore.shared.recordConnection(
-                stage: "reselect", detail: "immediate")
-            central.stopScan()
-            beginSelectionScan()
+        central.stopScan()
+        abandonCurrentPeripheral()
+        resetFlags()
+        guard central.state == .poweredOn else {
+            setState(.bluetoothUnavailable, "reselect:notPoweredOn")
+            return
         }
+        beginSelectionScan()
     }
 
-    /// 保存済みの識別子があるか（画面側の表示判定用）
     var hasSavedDevice: Bool {
         SavedDeviceStore.load() != nil
     }
 
-    /// fff2 へ制御フレームを書き込む。種別723の制御は
-    /// この関数を通す。生存の合図（動作 0xFF）と、接続
-    /// 確立までの送信（種別700、種別720）は従来の write
-    /// から出す（接続確立をこの経路の完了待ちに依存させ
-    /// ないため。0.53 の回帰対策）。
-    ///
-    /// 送り方は、同じ iPhone の nRF Connect から応答あり
-    /// 書き込みで送った動作7の枠が本体に届いた実証
-    /// （2026-12-09）に合わせる。応答ありで、制御専用キュー
-    /// （BLEControlWriteQueue）を通して1件ずつ順番に送る。
-    /// 応答の完了（didWriteValueFor）で次を出す。
-    /// 応答なし書き込み＋汎用キューで送っていた頃（0.47〜
-    /// 0.50）は、アプリからの動作6・動作7が一度も届かなかった。
-    /// 特性が応答ありに非対応の場合だけ、従来の経路（write）
-    /// へ落とす。未接続で送れない場合も、無言で捨てずに
-    /// 書き込みエラーとして記録する。
+    // MARK: - 送信
+
+    /// 種別723の制御（合図以外）を送る。
     func writeControl(_ data: Data) {
-        guard peripheral != nil, let writeCharacteristic else {
+        guard peripheral != nil, writeCharacteristic != nil else {
             writeErrorCount += 1
             lastWriteError = "未接続のため制御フレームを送れなかった"
             BLELogStore.shared.recordWriteResult(
                 ok: false, error: lastWriteError, frame: data)
             return
         }
-        switch BLEControlWriteSelection.kind(
-            write: writeCharacteristic.properties.contains(.write),
-            writeWithoutResponse: writeCharacteristic.properties
-                .contains(.writeWithoutResponse)) {
-        case .withResponse:
-            controlQueue.enqueue(data)
-            pumpControlQueue()
-        case .withoutResponse:
-            write(data)
-        case nil:
-            writeErrorCount += 1
-            lastWriteError = "書き込みに対応していない特性への送信"
-            BLELogStore.shared.recordWriteResult(
-                ok: false, error: lastWriteError, frame: data)
-        }
+        enqueueTx(data, kind: .control)
     }
 
-    /// 制御専用キューから次のフレームを取り出して、応答あり
-    /// 書き込みで送る。応答待ちの間は beginNext が nil を
-    /// 返すため、同時に2件は出ない。実際に送ったら、応答
-    /// 待ちの制限時間のタイマーを張る（送らなかったときは
-    /// 張り直さない。応答待ちの期限は最初の送信からのもの）。
-    private func pumpControlQueue() {
-        guard let peripheral, let writeCharacteristic else { return }
-        guard let next = controlQueue.beginNext() else { return }
-        peripheral.writeValue(next, for: writeCharacteristic,
-                              type: .withResponse)
-        BLELogStore.shared.recordSent(
-            frame: next, writeKind: .withResponse, route: .control)
-        controlWriteTimer?.invalidate()
-        controlWriteTimer = Timer.scheduledTimer(
-            withTimeInterval: Self.controlWriteTimeout, repeats: false
-        ) { [weak self] _ in
-            guard let self else { return }
-            // 制限時間内に完了が戻らなかった。失敗として
-            // 扱い、専用キューの送り直し（上限あり）へ進めて
-            // 次を出す。
-            let frame = self.controlQueue.inFlightFrame
-            let attempts = self.controlQueue.inFlightAttempts + 1
-            let willRetry = self.controlQueue.failInFlight()
-            BLELogStore.shared.recordControlRetry(
-                frame: frame, attempts: attempts,
-                gaveUp: !willRetry, reason: "timeout")
-            self.pumpControlQueue()
-        }
-    }
-
-    /// fff2 へ書き込む。生存の合図（種別723の動作 0xFF）の
-    /// 送信だけがこの関数を通す。それ以外は writeControl を
-    /// 使うこと（応答なし書き込みは合図だけに限る）。
-    ///
-    /// 特性が応答なし書き込みに対応していれば応答なしで書く。
-    /// 応答ありは CoreBluetooth の中で1件ずつしか進まず、周期
-    /// 送信のキープアライブが後ろの送信を塞がないようにする
-    /// ため。応答なしの場合は送信キューへ入れて、相手が受け
-    /// 付けられる分だけ流す（残りは
-    /// peripheralIsReady(toSendWriteWithoutResponse:) で再開）。
-    /// 応答なしに対応していない特性だけ、従来どおり応答ありで書く。
+    /// 合図（動作 0xFF）と、接続確立までの送信（700・720）。
     func write(_ data: Data) {
-        guard let peripheral, let writeCharacteristic else { return }
-        switch BLEWriteSelection.kind(
-            writeWithoutResponse: writeCharacteristic.properties
-                .contains(.writeWithoutResponse),
-            write: writeCharacteristic.properties.contains(.write)) {
-        case .withoutResponse:
-            let dropped = writeQueue.enqueue(data)
+        guard peripheral != nil, writeCharacteristic != nil else { return }
+        let kind: PacedWriteQueue.Kind =
+            BLELogStore.route(forFrame: data) == .keepalive
+            ? .keepalive : .legacy
+        enqueueTx(data, kind: kind)
+    }
+
+    private func enqueueTx(_ data: Data, kind: PacedWriteQueue.Kind) {
+        var dropped = 0
+        let added = txQueue.enqueue(data, kind: kind, dropped: &dropped)
+        if dropped > 0 {
             droppedWriteCount += dropped
             BLELogStore.shared.recordDroppedWrites(count: dropped)
-            flushWriteQueue()
-        case .withResponse:
-            peripheral.writeValue(data, for: writeCharacteristic,
+        }
+        if !added {
+            log("tx.coalesced", "keepalive")
+        }
+        pumpTx()
+    }
+
+    private func schedulePump(after delay: TimeInterval) {
+        guard paceTimer == nil else { return }
+        paceTimer = Timer.scheduledTimer(
+            withTimeInterval: max(0.01, delay), repeats: false
+        ) { [weak self] _ in
+            self?.paceTimer = nil
+            self?.pumpTx()
+        }
+    }
+
+    /// 先頭の1件を送る。前の送信から txSpacing たっていなければ
+    /// 待つ。応答なしの上限を超える枠だけ応答ありで送り、
+    /// その完了（または longWriteTimeout）までは次を出さない。
+    private func pumpTx() {
+        guard let peripheral, let characteristic = writeCharacteristic,
+              peripheral.state == .connected else { return }
+        guard let item = txQueue.peek() else { return }
+        guard longWriteFrame == nil else { return }
+        if let lastTxAt {
+            let wait = Self.txSpacing - Date().timeIntervalSince(lastTxAt)
+            if wait > 0 {
+                schedulePump(after: wait)
+                return
+            }
+        }
+        let canWithout = characteristic.properties
+            .contains(.writeWithoutResponse)
+        let canWith = characteristic.properties.contains(.write)
+        let limit = peripheral.maximumWriteValueLength(for: .withoutResponse)
+        let needsWithResponse = !canWithout || item.frame.count > limit
+        let route: BLELogRoute = item.kind == .control
+            ? .control : BLELogStore.route(forFrame: item.frame)
+
+        if needsWithResponse {
+            txQueue.removeFirst()
+            guard canWith else {
+                writeErrorCount += 1
+                lastWriteError = "書けない枠（長さ \(item.frame.count)、上限 \(limit)）"
+                BLELogStore.shared.recordWriteResult(
+                    ok: false, error: lastWriteError, frame: item.frame)
+                schedulePump(after: Self.txSpacing)
+                return
+            }
+            longWriteFrame = item.frame
+            peripheral.writeValue(item.frame, for: characteristic,
                                   type: .withResponse)
             BLELogStore.shared.recordSent(
-                frame: data, writeKind: .withResponse,
-                route: BLELogStore.route(forFrame: data))
-        case nil:
-            writeErrorCount += 1
-            lastWriteError = "書き込みに対応していない特性への送信"
-            BLELogStore.shared.recordWriteResult(
-                ok: false, error: lastWriteError, frame: data)
-        }
-    }
-
-    /// 送信キューにたまったフレームを、相手が受け付けられる間
-    /// だけ先頭から流す。
-    private func flushWriteQueue() {
-        guard let peripheral, let writeCharacteristic else { return }
-        while peripheral.canSendWriteWithoutResponse,
-              let next = writeQueue.dequeue() {
-            peripheral.writeValue(next, for: writeCharacteristic,
+                frame: item.frame, writeKind: .withResponse, route: route)
+            longWriteTimer?.invalidate()
+            longWriteTimer = Timer.scheduledTimer(
+                withTimeInterval: Self.longWriteTimeout, repeats: false
+            ) { [weak self] _ in
+                guard let self else { return }
+                // 送り直さない。完了が遅れて届いたら記録だけ残る。
+                self.log("tx.longWriteTimeout",
+                         BLELogStore.hexString(self.longWriteFrame ?? Data()))
+                self.longWriteFrame = nil
+                self.longWriteTimer = nil
+                self.pumpTx()
+            }
+        } else {
+            guard peripheral.canSendWriteWithoutResponse else {
+                // peripheralIsReady で再開する。
+                return
+            }
+            txQueue.removeFirst()
+            peripheral.writeValue(item.frame, for: characteristic,
                                   type: .withoutResponse)
             BLELogStore.shared.recordSent(
-                frame: next, writeKind: .withoutResponse,
-                route: BLELogStore.route(forFrame: next))
+                frame: item.frame, writeKind: .withoutResponse, route: route)
+        }
+        lastTxAt = Date()
+        if !txQueue.isEmpty {
+            schedulePump(after: Self.txSpacing)
         }
     }
 
-    /// fff1 を読む。結果は delegate 経由で onRead へ渡す（必要になったら使う）。
     var onRead: ((Data) -> Void)?
     func readValue() {
         guard let peripheral, let readCharacteristic else { return }
@@ -390,15 +387,12 @@ final class BLEManager: NSObject, ObservableObject {
 
     // MARK: - 内部
 
-    /// 選択式スキャンを始める。広告にサービス UUID が含まれ
-    /// ないため絞り込みなしで探し、見つかった機器は一覧へ
-    /// 積む。判定は広告では行わない。
     private func beginSelectionScan() {
         discoveredDevices = []
         discoveredPeripherals = [:]
         selectionActive = true
-        connectionState = .scanning
-        BLELogStore.shared.recordConnection(stage: "scanStart")
+        setState(.scanning, "selectionScan")
+        log("scanStart")
         central.scanForPeripherals(withServices: nil, options: nil)
     }
 
@@ -415,170 +409,162 @@ final class BLEManager: NSObject, ObservableObject {
         lastRSSI = nil
     }
 
-    /// 接続状態の写し（見張りの判定用）。
-    private var connectionPhase: ConnectionPhase {
-        switch connectionState {
-        case .bluetoothUnavailable: return .unavailable
-        case .idle: return .idle
-        case .scanning: return .scanning
-        case .connecting: return .connecting
-        case .connected: return .connected
-        case .subscribed: return .subscribed
-        }
-    }
-
-    /// 端末の接続状態の写し（復元の判定用）。
-    private static func phase(
-        of state: CBPeripheralState) -> RestoredPeripheralPhase {
-        switch state {
-        case .connected: return .connected
-        case .connecting: return .connecting
-        case .disconnecting: return .disconnecting
-        case .disconnected: return .disconnected
-        @unknown default: return .disconnected
-        }
-    }
-
-    /// 接続の進み具合の見張りを、現在の状態に合わせて
-    /// 張り直す。connectionState の didSet から呼ばれる。
-    /// .connecting / .connected の間だけタイマーを張り、
-    /// 状態が進むたびに張り直す（段階ごとに制限時間を
-    /// 与える）。購読まで届くか、対象外の状態へ移れば解く。
-    private func refreshConnectionWatchdog() {
-        connectionWatchdogTimer?.invalidate()
-        connectionWatchdogTimer = nil
-        guard ConnectionWatchdogPolicy.needsWatchdog(connectionPhase)
-        else { return }
-        connectionWatchdogTimer = Timer.scheduledTimer(
-            withTimeInterval: ConnectionWatchdogPolicy.timeout,
-            repeats: false
+    private func armSubscribeWatchdog() {
+        subscribeWatchdog?.invalidate()
+        subscribeWatchdog = Timer.scheduledTimer(
+            withTimeInterval: Self.subscribeTimeout, repeats: false
         ) { [weak self] _ in
-            self?.connectionWatchdogFired()
+            guard let self else { return }
+            self.subscribeWatchdog = nil
+            guard self.connectionState != .subscribed,
+                  let peripheral = self.peripheral else { return }
+            self.log("subscribeTimeout", "state=\(self.connectionState)")
+            self.failCurrentConnection(peripheral, reason: "subscribeTimeout")
         }
     }
 
-    /// .connecting / .connected のまま制限時間内に進展が
-    /// 無かった。接続試行を取り消して未接続へ戻す。戻した
-    /// あとは通常どおり「接続する」からやり直せる。
-    /// 取り消しへの切断コールバックが後から来ても、進行中
-    /// の印は下ろしてあるため、既定の分岐で未接続へ戻る
-    /// だけで害はない。
-    private func connectionWatchdogFired() {
-        BLELogStore.shared.recordConnection(
-            stage: "watchdogTimeout", detail: connectionState.label)
-        if let peripheral {
-            central.cancelPeripheralConnection(peripheral)
+    /// 接続の途中で進めなくなった。候補・保存済み・その他で
+    /// 行き先を分け、切断する。その他（復元・自動再接続）は
+    /// 切断イベントの既定の分岐で張り直しへ進む。
+    private func failCurrentConnection(_ peripheral: CBPeripheral,
+                                       reason: String) {
+        log("connFail", reason)
+        if verifyingCandidate {
+            rejectingCandidate = true
+        } else if connectingSavedDevice {
+            fallbackToSelectionOnDisconnect = true
         }
+        central.cancelPeripheralConnection(peripheral)
+    }
+
+    /// 送受信まわりだけを片付ける（端末の参照は残す）。
+    private func clearLink() {
+        writeCharacteristic = nil
+        readCharacteristic = nil
+        txQueue.clear()
+        paceTimer?.invalidate()
+        paceTimer = nil
+        lastTxAt = nil
+        longWriteFrame = nil
+        longWriteTimer?.invalidate()
+        longWriteTimer = nil
+        subscribeWatchdog?.invalidate()
+        subscribeWatchdog = nil
+        endRSSIPolling()
+    }
+
+    private func clearConnection() {
+        clearLink()
+        peripheral = nil
+        restoringConnection = false
+    }
+
+    private func resetFlags() {
         verifyingCandidate = false
         connectingSavedDevice = false
         rejectingCandidate = false
         fallbackToSelectionOnDisconnect = false
-        reselectAfterDisconnect = false
-        userInitiatedDisconnect = false
-        restoreCancelTargetID = nil
-        selectionActive = false
-        clearConnection()
-        connectionState = .idle
+        restoringConnection = false
+        waitingForReconnect = false
     }
 
-    private func clearConnection() {
-        peripheral = nil
-        writeCharacteristic = nil
-        readCharacteristic = nil
-        writeQueue.clear()
-        controlQueue.clear()
-        controlWriteTimer?.invalidate()
-        controlWriteTimer = nil
-        restoringConnection = false
-        endRSSIPolling()
+    /// 今の端末を手放す。接続・保留接続を取り消し、後から来る
+    /// 切断イベントは無視する印を付ける。
+    private func abandonCurrentPeripheral() {
+        if let peripheral {
+            ignoreDisconnectFor = peripheral.identifier
+            central.cancelPeripheralConnection(peripheral)
+        }
+        clearConnection()
+    }
+
+    /// 相手から切れた端末へ、保留接続を張り直す。
+    private func beginAutoReconnect(_ target: CBPeripheral, reason: String) {
+        clearLink()
+        peripheral = target
+        target.delegate = self
+        waitingForReconnect = true
+        setState(.connecting, "autoReconnect:\(reason)")
+        central.connect(target, options: nil)
+    }
+
+    private func handleRestore(_ target: CBPeripheral) {
+        peripheral = target
+        target.delegate = self
+        restoringConnection = true
+        log("restore.apply", "peripheral=\(Self.describe(target.state))")
+        switch target.state {
+        case .connected:
+            setState(.connected, "restored")
+            target.discoverServices([Self.serviceUUID])
+            armSubscribeWatchdog()
+            beginRSSIPolling()
+        default:
+            if target.identifier == SavedDeviceStore.load() || wasConnected {
+                beginAutoReconnect(target, reason: "restored")
+            } else {
+                restoringConnection = false
+                peripheral = nil
+                setState(.idle, "restoredUnknown")
+            }
+        }
     }
 }
 
 extension BLEManager: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        if central.state != .poweredOn {
-            connectionState = .bluetoothUnavailable
-            BLELogStore.shared.recordConnection(
-                stage: "centralState", detail: "unavailable")
-        } else if connectionState == .bluetoothUnavailable {
-            connectionState = .idle
-            BLELogStore.shared.recordConnection(
-                stage: "centralState", detail: "poweredOn")
+        log("central", Self.describe(central.state))
+        guard central.state == .poweredOn else {
+            // 復元待ちの端末は残す（.unknown／.resetting の間に
+            // 復元が来るため）。それ以外は全部片付ける。
+            if central.state == .poweredOff
+                || central.state == .unauthorized
+                || central.state == .unsupported {
+                pendingRestore = nil
+                pendingScanRestore = false
+            }
+            clearConnection()
+            resetFlags()
+            selectionActive = false
+            setState(.bluetoothUnavailable, "central:\(Self.describe(central.state))")
+            return
+        }
+        if let target = pendingRestore {
+            pendingRestore = nil
+            handleRestore(target)
+            return
+        }
+        if pendingScanRestore {
+            pendingScanRestore = false
+            beginSelectionScan()
+            return
+        }
+        if connectionState == .bluetoothUnavailable {
+            setState(.idle, "poweredOn")
+        }
+        // Bluetooth を入れ直したときや起動直後に、つながっていた
+        // 実績があれば自分から戻る。
+        if wasConnected, connectionState == .idle {
+            startScan()
         }
     }
 
-    /// 状態の復元。アプリがシステムに終了させられ、BLE の
-    /// イベントで起こし直されたときに呼ばれる。接続中だった
-    /// 端末があれば引き受け、サービスの確認からやり直して
-    /// 購読まで戻す。確認が取れなければ切断して未接続へ戻す
-    /// （購読中のまま表示が残ることはない）。
-    /// 端末が無く、スキャン中だった形跡だけがある場合は、
-    /// 一覧の表示状態だけを戻す。
-    ///
-    /// 接続試行の途中（connecting／disconnecting）で復元
-    /// された端末は引き継がない。そのまま待っても接続完了
-    /// も失敗も返らず、.connecting に張り付いた実績がある
-    /// ため（0.57 の実機症状）。振る舞いは
-    /// ConnectionRestore.action で決め、保存済みの端末なら
-    /// いったん取り消して直接接続を試み直し、そうでなければ
-    /// 取り消して選択式スキャンへ落とす。どちらも、進展が
-    /// 無ければ見張りが未接続へ戻す。
+    /// 状態の復元。ここでは命令を出さない（poweredOn 前の命令は
+    /// 捨てられるため）。受け取って、poweredOn で処理する。
     func centralManager(_ central: CBCentralManager,
                         willRestoreState dict: [String: Any]) {
         let restored = dict[CBCentralManagerRestoredStatePeripheralsKey]
             as? [CBPeripheral] ?? []
-        let wasScanning =
-            dict[CBCentralManagerRestoredStateScanServicesKey] != nil
-        guard let target = restored.first else {
-            BLELogStore.shared.recordConnection(
-                stage: "restore",
-                detail: wasScanning ? "noPeripheral scan" : "noPeripheral")
-            if wasScanning {
-                selectionActive = true
-                connectionState = .scanning
-            }
-            return
-        }
-        let phase = Self.phase(of: target.state)
-        let isSaved = target.identifier == SavedDeviceStore.load()
-        let action = ConnectionRestore.action(
-            phase: phase, isSavedDevice: isSaved)
-        BLELogStore.shared.recordConnection(
-            stage: "restore",
-            detail: "phase=\(phase) saved=\(isSaved) action=\(action)")
-        peripheral = target
-        target.delegate = self
-        switch action {
-        case .resumeConnected:
-            restoringConnection = true
-            connectionState = .connected
-            target.discoverServices([Self.serviceUUID])
-            beginRSSIPolling()
-        case .retryDirect:
-            restoringConnection = true
-            connectingSavedDevice = true
-            if phase == .connecting || phase == .disconnecting {
-                // 接続試行の途中で復元された。試行は引き
-                // 継がず、いったん取り消してから試み直す。
-                // 取り消しへの切断コールバックが後から
-                // 来たら、識別子で照合して飲み込む。
-                restoreCancelTargetID = target.identifier
-                central.cancelPeripheralConnection(target)
-            }
-            connectionState = .connecting
-            central.connect(target, options: nil)
-        case .selectionScan:
-            // 接続試行の途中で復元されたが、保存済みの
-            // 端末ではない。試行を取り消して、選択式
-            // スキャンへ落とす。取り消しへの切断コール
-            // バックは識別子で照合して飲み込む。
-            central.cancelPeripheralConnection(target)
-            clearConnection()
-            restoreCancelTargetID = target.identifier
-            beginSelectionScan()
-        case .leaveDisconnected:
-            restoringConnection = false
-            peripheral = nil
+        let scanning = dict[CBCentralManagerRestoredStateScanServicesKey] != nil
+        log("restore", "count=\(restored.count) "
+            + restored.map { Self.describe($0.state) }.joined(separator: ",")
+            + " scanning=\(scanning)")
+        if let target = restored.first {
+            target.delegate = self
+            pendingRestore = target
+            setState(.connecting, "restorePending")
+        } else if scanning {
+            pendingScanRestore = true
         }
     }
 
@@ -599,34 +585,33 @@ extension BLEManager: CBCentralManagerDelegate {
                 id: peripheral.identifier,
                 name: name,
                 rssi: RSSI.intValue))
-            BLELogStore.shared.recordConnection(
-                stage: "discovered", detail: name)
+            log("discovered", name)
         }
         lastRSSI = RSSI.intValue
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        // 接続が成立した。復元の取り消しへの切断コール
-        // バックが来る見込みは無くなったので印を下ろす
-        // （このあとの本物の切断を飲み込まないため）。
-        restoreCancelTargetID = nil
-        connectionState = .connected
-        BLELogStore.shared.recordConnection(stage: "connected")
+        guard peripheral === self.peripheral else {
+            log("connected.stale")
+            central.cancelPeripheralConnection(peripheral)
+            return
+        }
+        waitingForReconnect = false
+        setState(.connected, "didConnect")
+        log("connected")
         peripheral.delegate = self
         peripheral.discoverServices([Self.serviceUUID])
+        armSubscribeWatchdog()
         beginRSSIPolling()
     }
 
     func centralManager(_ central: CBCentralManager,
                         didFailToConnect peripheral: CBPeripheral,
                         error: Error?) {
-        restoreCancelTargetID = nil
-        BLELogStore.shared.recordConnection(
-            stage: "connectFailed", error: error?.localizedDescription)
+        log("connectFailed", error: error)
+        guard peripheral === self.peripheral else { return }
         restoringConnection = false
-        if connectingSavedDevice {
-            // 保存済みの端末へつながらなかったら、選択式
-            // スキャンへ落ちる。
+        if connectingSavedDevice && !wasConnected {
             connectingSavedDevice = false
             self.peripheral = nil
             beginSelectionScan()
@@ -635,30 +620,38 @@ extension BLEManager: CBCentralManagerDelegate {
             self.peripheral = nil
             onCandidateRejected?()
             beginSelectionScan()
+        } else if waitingForReconnect || wasConnected {
+            // 自動再接続の要求が失敗した。少しあけて張り直す。
+            connectingSavedDevice = false
+            let target = peripheral
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + Self.reconnectRetryDelay
+            ) { [weak self] in
+                guard let self, self.peripheral === target,
+                      self.central.state == .poweredOn else { return }
+                self.beginAutoReconnect(target, reason: "retryAfterFail")
+            }
         } else {
-            connectionState = .idle
             self.peripheral = nil
+            setState(.idle, "connectFailed")
         }
     }
 
     func centralManager(_ central: CBCentralManager,
                         didDisconnectPeripheral peripheral: CBPeripheral,
                         error: Error?) {
-        if restoreCancelTargetID == peripheral.identifier {
-            // 復元で引き受けた接続試行を取り消したことへの
-            // 切断。新しい試行か選択式スキャンが既に進んで
-            // いるので、ここでは状態に触らない。
-            restoreCancelTargetID = nil
-            BLELogStore.shared.recordConnection(
-                stage: "disconnected", detail: "restoreCancel",
-                error: error?.localizedDescription)
+        if ignoreDisconnectFor == peripheral.identifier,
+           peripheral !== self.peripheral {
+            ignoreDisconnectFor = nil
+            log("disconnected.ignored", error: error)
             return
         }
-        BLELogStore.shared.recordConnection(
-            stage: "disconnected", error: error?.localizedDescription)
+        guard peripheral === self.peripheral else {
+            log("disconnected.stale", error: error)
+            return
+        }
         if rejectingCandidate {
-            // 候補の棄却。未接続には戻さず、スキャン中を
-            // 維持したまま一覧へ戻る。
+            log("disconnected", "rejectCandidate", error: error)
             rejectingCandidate = false
             verifyingCandidate = false
             clearConnection()
@@ -667,36 +660,39 @@ extension BLEManager: CBCentralManagerDelegate {
             return
         }
         if fallbackToSelectionOnDisconnect {
+            log("disconnected", "fallbackToSelection", error: error)
             fallbackToSelectionOnDisconnect = false
             connectingSavedDevice = false
             clearConnection()
             beginSelectionScan()
             return
         }
-        if reselectAfterDisconnect {
-            reselectAfterDisconnect = false
-            clearConnection()
-            beginSelectionScan()
-            return
-        }
         if verifyingCandidate {
-            // 確認の途中で相手から切れた場合も候補の棄却と
-            // 同じ扱いにして、一覧へ戻る。
+            log("disconnected", "duringVerify", error: error)
             verifyingCandidate = false
             clearConnection()
             onCandidateRejected?()
             beginSelectionScan()
             return
         }
-        if connectingSavedDevice {
+        if connectingSavedDevice && !wasConnected {
+            log("disconnected", "savedDeviceUnverified", error: error)
             connectingSavedDevice = false
             clearConnection()
             beginSelectionScan()
             return
         }
-        userInitiatedDisconnect = false
+        connectingSavedDevice = false
+        restoringConnection = false
+        if wasConnected, central.state == .poweredOn {
+            // 本人の操作ではない切断。その場で保留接続を張る。
+            log("disconnected", "autoReconnect", error: error)
+            beginAutoReconnect(peripheral, reason: "peerDisconnect")
+            return
+        }
+        log("disconnected", "toIdle", error: error)
         clearConnection()
-        connectionState = .idle
+        setState(.idle, "disconnected")
     }
 }
 
@@ -706,9 +702,11 @@ extension BLEManager: CBPeripheralDelegate {
         guard error == nil,
               services.contains(where: { $0.uuid == Self.serviceUUID })
         else {
+            log("services.fail", "count=\(services.count)", error: error)
             handleServiceVerificationFailed(peripheral)
             return
         }
+        log("services.ok")
         handleServiceVerified(peripheral)
         for service in services where service.uuid == Self.serviceUUID {
             peripheral.discoverCharacteristics(
@@ -717,10 +715,6 @@ extension BLEManager: CBPeripheralDelegate {
         }
     }
 
-    /// 透過サービスを確認できた。本人選択の候補なら、その
-    /// 識別子を保存して次回から直接接続できるようにする。
-    /// 状態の復元で引き受けた接続も、確認が取れた時点で
-    /// 識別子を保存し直す。
     private func handleServiceVerified(_ peripheral: CBPeripheral) {
         if verifyingCandidate {
             verifyingCandidate = false
@@ -735,27 +729,22 @@ extension BLEManager: CBPeripheralDelegate {
         }
     }
 
-    /// 透過サービスが無い端末だった。候補は切断して一覧へ
-    /// 戻り、保存済み端末の場合は選択式スキャンへ落ちる。
-    /// 状態の復元で引き受けた接続は、切断して未接続へ戻す。
     private func handleServiceVerificationFailed(_ peripheral: CBPeripheral) {
         if verifyingCandidate {
             rejectingCandidate = true
-            central.cancelPeripheralConnection(peripheral)
         } else if connectingSavedDevice {
             fallbackToSelectionOnDisconnect = true
-            central.cancelPeripheralConnection(peripheral)
-        } else if restoringConnection {
-            // 切断イベントの既定の分岐で未接続へ戻る。
-            // restoringConnection は clearConnection で下りる。
-            central.cancelPeripheralConnection(peripheral)
         }
+        // 復元・自動再接続の場合は、切断イベントの既定の分岐で
+        // 張り直しへ進む（つながっていた実績があるとき）。
+        central.cancelPeripheralConnection(peripheral)
     }
 
     func peripheral(_ peripheral: CBPeripheral,
                     didDiscoverCharacteristicsFor service: CBService,
                     error: Error?) {
-        guard let characteristics = service.characteristics else { return }
+        let characteristics = service.characteristics ?? []
+        var notify: CBCharacteristic?
         for characteristic in characteristics {
             switch characteristic.uuid {
             case Self.readCharacteristicUUID:
@@ -763,21 +752,43 @@ extension BLEManager: CBPeripheralDelegate {
             case Self.writeCharacteristicUUID:
                 writeCharacteristic = characteristic
             case Self.notifyCharacteristicUUID:
-                peripheral.setNotifyValue(true, for: characteristic)
+                notify = characteristic
             default:
                 break
             }
         }
+        let props = writeCharacteristic.map {
+            String($0.properties.rawValue, radix: 16)
+        } ?? "nil"
+        log("characteristics",
+            "count=\(characteristics.count) fff2props=0x\(props) fff3=\(notify != nil)",
+            error: error)
+        guard error == nil, writeCharacteristic != nil, let notify else {
+            failCurrentConnection(peripheral, reason: "characteristics")
+            return
+        }
+        peripheral.setNotifyValue(true, for: notify)
     }
 
     func peripheral(_ peripheral: CBPeripheral,
                     didUpdateNotificationStateFor characteristic: CBCharacteristic,
                     error: Error?) {
-        if characteristic.uuid == Self.notifyCharacteristicUUID, characteristic.isNotifying {
-            connectionState = .subscribed
-            setWasConnected(true)
-            BLELogStore.shared.recordConnection(stage: "subscribed")
+        guard characteristic.uuid == Self.notifyCharacteristicUUID else { return }
+        guard error == nil, characteristic.isNotifying else {
+            log("notify.fail", "isNotifying=\(characteristic.isNotifying)",
+                error: error)
+            failCurrentConnection(peripheral, reason: "notify")
+            return
         }
+        subscribeWatchdog?.invalidate()
+        subscribeWatchdog = nil
+        waitingForReconnect = false
+        setWasConnected(true)
+        log("mtu", "withoutResponse=\(peripheral.maximumWriteValueLength(for: .withoutResponse)) "
+            + "withResponse=\(peripheral.maximumWriteValueLength(for: .withResponse))")
+        setState(.subscribed, "notifyOn")
+        log("subscribed")
+        pumpTx()
     }
 
     func peripheral(_ peripheral: CBPeripheral,
@@ -799,47 +810,30 @@ extension BLEManager: CBPeripheralDelegate {
         lastRSSI = RSSI.intValue
     }
 
-    /// 応答なし書き込みの受け付けが再開したときに呼ばれる。
-    /// 送信キューに残っているフレームを古いものから流し直す。
     func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
-        flushWriteQueue()
+        pumpTx()
     }
 
-    /// 応答あり書き込みの完了通知。エラーがあれば記録に残す。
-    /// 以前はこの delegate 自体を実装しておらず、書き込みの
-    /// 完了も失敗も見えていなかった。
-    /// 制御フレームはこの完了を合図に、専用キューの次を出す
-    /// （1件ずつ順番に送るため）。エラーで戻ってきた制御
-    /// フレームは、専用キューが上限まで先頭へ戻して送り直す。
+    /// 応答あり書き込み（大きい枠だけ）の完了。送り直しはしない。
     func peripheral(_ peripheral: CBPeripheral,
                     didWriteValueFor characteristic: CBCharacteristic,
                     error: Error?) {
-        // 制御書き込みへの完了なら、応答待ちの制限時間は
-        // ここで解ける。制御以外の応答あり書き込み（従来
-        // 経路の予備形）への完了でも、タイマーが残っていれば
-        // 解いておく（完了が来たのに期限切れとして送り直す
-        // 形を避ける）。
-        controlWriteTimer?.invalidate()
-        controlWriteTimer = nil
-        // 診断記録用に、完了が戻る前の応答待ちフレームを
-        // 押さえておく（結果がどの枠へのものかを残すため）。
-        let frame = controlQueue.inFlightFrame
+        let frame = longWriteFrame
+        if frame == nil {
+            // 制限時間を過ぎてから届いた完了。区別して残す。
+            log("tx.lateCompletion", error: error)
+        }
         if let error {
             writeErrorCount += 1
             lastWriteError = error.localizedDescription
             BLELogStore.shared.recordWriteResult(
                 ok: false, error: error.localizedDescription, frame: frame)
-            let attempts = controlQueue.inFlightAttempts + 1
-            let willRetry = controlQueue.failInFlight()
-            if frame != nil {
-                BLELogStore.shared.recordControlRetry(
-                    frame: frame, attempts: attempts,
-                    gaveUp: !willRetry, reason: "writeError")
-            }
-        } else {
+        } else if frame != nil {
             BLELogStore.shared.recordWriteResult(ok: true, error: nil, frame: frame)
-            controlQueue.completeInFlight()
         }
-        pumpControlQueue()
+        longWriteFrame = nil
+        longWriteTimer?.invalidate()
+        longWriteTimer = nil
+        pumpTx()
     }
 }

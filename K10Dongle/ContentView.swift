@@ -138,13 +138,15 @@ struct ContentView: View {
                 updateTriggerArming()
             }
             .onChange(of: bleManager.connectionState) { _, newState in
-                switch newState {
-                case .subscribed:
+                // 自動再接続では .subscribed → .connecting →
+                // .connected → .subscribed と動き、.idle を通ら
+                // ない。購読から離れたら、その時点で切断の扱いを
+                // する（開始手順の送り直しは、購読が戻ったときの
+                // handleSubscribed 側で行う）。
+                if newState == .subscribed {
                     streamController.handleSubscribed()
-                case .idle:
+                } else {
                     streamController.handleDisconnected()
-                default:
-                    break
                 }
                 updateLivePlaybackRunning()
             }

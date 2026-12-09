@@ -189,3 +189,62 @@ final class BLEWriteQueue {
         pending.removeAll()
     }
 }
+
+/// 間隔をあけて1件ずつ送る送信キュー（0.58〜）。
+///
+/// 流しの最中は応答あり書き込みを使わない方針に合わせ、制御も
+/// 合図も応答なしで、前の送信から一定時間あけて1件ずつ出す
+/// （CLAUDE-REPLY-20261209-2335 の指摘1）。間隔の管理は
+/// BLEManager が持ち、このキューは順序と間引きだけを担う。
+/// - 制御（種別723の動作 0xFF 以外）は落とさない
+/// - 合図（動作 0xFF）は、まだ出ていない合図が残っていれば
+///   新しく積まない（同じ内容の繰り返しで行列を伸ばさない）
+/// - 上限を超えたら、制御以外の古いものから落とす
+/// CoreBluetooth に依存しない形にしてあり、検証ハーネスでも
+/// そのまま検証できる。
+final class PacedWriteQueue {
+    enum Kind: Equatable {
+        case control
+        case keepalive
+        case legacy
+    }
+
+    struct Item: Equatable {
+        let frame: Data
+        let kind: Kind
+    }
+
+    static let maxPending = 32
+
+    private(set) var items: [Item] = []
+
+    var count: Int { items.count }
+    var isEmpty: Bool { items.isEmpty }
+
+    /// 末尾へ積む。合図を間引いたときは false。
+    /// dropped には上限で落とした件数を足す。
+    @discardableResult
+    func enqueue(_ frame: Data, kind: Kind, dropped: inout Int) -> Bool {
+        if kind == .keepalive,
+           items.contains(where: { $0.kind == .keepalive }) {
+            return false
+        }
+        items.append(Item(frame: frame, kind: kind))
+        while items.count > Self.maxPending,
+              let index = items.firstIndex(where: { $0.kind != .control }) {
+            items.remove(at: index)
+            dropped += 1
+        }
+        return true
+    }
+
+    func peek() -> Item? { items.first }
+
+    func removeFirst() {
+        if !items.isEmpty { items.removeFirst() }
+    }
+
+    func clear() {
+        items.removeAll()
+    }
+}

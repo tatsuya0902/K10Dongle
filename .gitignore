@@ -7,3 +7,6 @@ xcuserdata/
 
 # 作業用の報告ファイルはリポジトリに含めない
 BUILD-RESULT.md
+
+# Claude のレビュー材料はリポジトリに含めない
+claude-fix-058/
