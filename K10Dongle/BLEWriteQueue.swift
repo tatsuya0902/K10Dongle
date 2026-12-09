@@ -15,10 +15,10 @@ enum BLEWriteSelection {
     /// 特性のプロパティから書き込み種別を選ぶ（制御フレーム
     /// 以外の送信経路用）。
     ///
-    /// 種別723の制御フレームは BLEControlWriteSelection と
-    /// BLEControlWriteQueue の専用経路で送るため、ここを通る
-    /// のはキープアライブ（動作 0xFF）、ハンドシェイク
-    /// （種別700）、メモリ読み取り（種別720）だけ。
+    /// 生存の合図（動作 0xFF）以外の送信は
+    /// BLEControlWriteSelection と BLEControlWriteQueue の
+    /// 専用経路で送るため、ここを通るのはキープアライブだけ
+    /// （応答なし書き込みは合図だけに限る）。
     /// 応答なし（writeWithoutResponse）に対応していれば、そちらを
     /// 優先する。応答あり（withResponse）は CoreBluetooth の中で
     /// 1件ずつしか進まず、周期送信のキープアライブが後ろの
@@ -60,42 +60,77 @@ enum BLEControlWriteSelection {
 /// 制御フレームは落とさない。上限を超えたら古いものから
 /// 落とす BLEWriteQueue とは扱いを分けてある（キープアライブ
 /// の繰り返しに押し出されて制御が消える経路を断つため）。
+/// 書き込みがエラーで戻ってきたフレームは、先頭へ戻して
+/// 送り直す（試行回数の上限あり）。上限まで失敗が続いた
+/// フレームは捨てて次へ進む（詰まった1件が後ろ全部を
+/// 止めないため）。
+/// この送り直しは書き込み自体の失敗への対処で、種別723の
+/// 冪等な制御（動作6・動作7）を時間をおいて送り直す
+/// ControlRetrier とは層が違う。両方が働いても、専用キュー
+/// の中で順番は保たれる。
 /// CoreBluetooth に依存しない形に切り出してあり、検証
 /// ハーネス（ui-rebuild）でも同じコードをそのまま検証できる。
 final class BLEControlWriteQueue {
-    private(set) var pending: [Data] = []
+    /// 1つのフレームへの送信試行の上限（初回＋送り直し2回）。
+    static let maxAttempts = 3
+
+    private struct Item {
+        let frame: Data
+        var attempts: Int
+    }
+
+    private var items: [Item] = []
+    private var inFlightItem: Item?
+
+    /// 送信待ちのフレーム列（検証用）。
+    var pending: [Data] { items.map(\.frame) }
     /// 送信済みで応答待ちのフレームがあるかどうか。
-    private(set) var inFlight = false
+    var inFlight: Bool { inFlightItem != nil }
 
     /// 送信待ち＋応答待ちの合計件数。
-    var count: Int { pending.count + (inFlight ? 1 : 0) }
-    var isEmpty: Bool { pending.isEmpty && !inFlight }
+    var count: Int { items.count + (inFlightItem != nil ? 1 : 0) }
+    var isEmpty: Bool { items.isEmpty && inFlightItem == nil }
 
     /// 末尾へフレームを足す。落とすことはしない。
     func enqueue(_ data: Data) {
-        pending.append(data)
+        items.append(Item(frame: data, attempts: 0))
     }
 
     /// 次に送るフレームを取り出す。応答待ちのフレームが
     /// ある間は nil（1件ずつ順番に送るため）。
     func beginNext() -> Data? {
-        guard !inFlight, !pending.isEmpty else { return nil }
-        inFlight = true
-        return pending.removeFirst()
+        guard inFlightItem == nil, !items.isEmpty else { return nil }
+        inFlightItem = items.removeFirst()
+        return inFlightItem?.frame
     }
 
-    /// 送信したフレームへの応答が返ったときに呼ぶ。
+    /// 送信したフレームへの応答が成功で返ったときに呼ぶ。
     /// 次のフレームを取り出せるようになる。
     func completeInFlight() {
-        inFlight = false
+        inFlightItem = nil
+    }
+
+    /// 送信したフレームへの応答がエラーで返ったときに呼ぶ。
+    /// 試行回数が上限未満なら、そのフレームを先頭へ戻して
+    /// 送り直せるようにし、true を返す。上限に達したら
+    /// フレームを捨てて false を返す（呼び出し側は次の
+    /// フレームへ進む）。応答待ちが無ければ false。
+    @discardableResult
+    func failInFlight() -> Bool {
+        guard var item = inFlightItem else { return false }
+        inFlightItem = nil
+        item.attempts += 1
+        guard item.attempts < Self.maxAttempts else { return false }
+        items.insert(item, at: 0)
+        return true
     }
 
     /// たまっているフレームを全部捨て、応答待ちも下ろす。
     /// 切断したとき用で、つなぎ直した後に切断前の古い制御を
     /// 送ってしまわないため。
     func clear() {
-        pending.removeAll()
-        inFlight = false
+        items.removeAll()
+        inFlightItem = nil
     }
 }
 

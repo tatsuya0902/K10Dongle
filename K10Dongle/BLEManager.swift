@@ -201,8 +201,9 @@ final class BLEManager: NSObject, ObservableObject {
         SavedDeviceStore.load() != nil
     }
 
-    /// fff2 へ制御フレームを書き込む。種別723の制御
-    /// （キープアライブを除く）はこの関数を通す。
+    /// fff2 へ制御フレームを書き込む。生存の合図（動作 0xFF）
+    /// 以外の送信（種別723の制御、種別700、種別720）は
+    /// この関数を通す。
     ///
     /// 送り方は、同じ iPhone の nRF Connect から応答あり
     /// 書き込みで送った動作7の枠が本体に届いた実証
@@ -245,9 +246,9 @@ final class BLEManager: NSObject, ObservableObject {
                               type: .withResponse)
     }
 
-    /// fff2 へ書き込む。制御フレーム以外の送信（キープアライブ、
-    /// ハンドシェイク、メモリ読み取り）はこの関数を通す。
-    /// 制御フレームは writeControl を使うこと。
+    /// fff2 へ書き込む。生存の合図（種別723の動作 0xFF）の
+    /// 送信だけがこの関数を通す。それ以外は writeControl を
+    /// 使うこと（応答なし書き込みは合図だけに限る）。
     ///
     /// 特性が応答なし書き込みに対応していれば応答なしで書く。
     /// 応答ありは CoreBluetooth の中で1件ずつしか進まず、周期
@@ -586,15 +587,18 @@ extension BLEManager: CBPeripheralDelegate {
     /// 以前はこの delegate 自体を実装しておらず、書き込みの
     /// 完了も失敗も見えていなかった。
     /// 制御フレームはこの完了を合図に、専用キューの次を出す
-    /// （1件ずつ順番に送るため）。
+    /// （1件ずつ順番に送るため）。エラーで戻ってきた制御
+    /// フレームは、専用キューが上限まで先頭へ戻して送り直す。
     func peripheral(_ peripheral: CBPeripheral,
                     didWriteValueFor characteristic: CBCharacteristic,
                     error: Error?) {
         if let error {
             writeErrorCount += 1
             lastWriteError = error.localizedDescription
+            controlQueue.failInFlight()
+        } else {
+            controlQueue.completeInFlight()
         }
-        controlQueue.completeInFlight()
         pumpControlQueue()
     }
 }

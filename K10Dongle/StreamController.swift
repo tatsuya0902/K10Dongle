@@ -60,16 +60,20 @@ import Foundation
 ///   BLE では種別723の返事が戻らないため、効いたかどうかを
 ///   アプリからは知る手段がないための安全策。
 ///   開始（動作1）は手順の一部なので繰り返さない
-/// - 種別723の制御フレーム（キープアライブを除く）は、制御
-///   専用の送信先（sendControlPayload）へ出す。実体は
+/// - 送信は、生存の合図（動作 0xFF）だけを従来の送信先
+///   （sendPayload、応答なし書き込み）へ出し、それ以外は
+///   全部、制御専用の送信先（sendControlPayload）へ出す。
+///   対象は種別723の制御（開始・停止・設定変更・解除・
+///   周波数・モード切り替え）に加え、ハンドシェイク
+///   （種別700）と現状読み取り（種別720）も含む。実体は
 ///   BLEManager の制御用書き込みで、応答あり書き込みで
-///   1件ずつ順番に送る（同じ iPhone の nRF Connect から
-///   応答ありで送った動作7が届いた実証に合わせた形）。
-///   応答なし書き込み＋汎用キューで送っていた頃は、アプリ
-///   からの動作6・動作7が一度も届かなかった。キープアライブ
-///   （動作 0xFF）は周期送信で、制御の順番を塞がないよう
-///   従来の送信先（sendPayload）のままにする。ハンドシェイク
-///   （種別700）と現状読み取り（種別720）も従来の送信先
+///   1件ずつ順番に送り、書き込みがエラーで戻ってきたら
+///   送り直す（同じ iPhone の nRF Connect から応答ありで
+///   送った動作7が届いた実証に合わせた形）。応答なし
+///   書き込み＋汎用キューで送っていた頃は、アプリからの
+///   動作6・動作7が一度も届かなかった。合図だけを応答なし
+///   に分けるのは、周期送信の合図が応答ありの順番待ちの
+///   後ろに詰まって、制御を塞ぐ形をなくすため
 final class StreamController: ObservableObject {
     /// 動作5で送る本番設定。送信間隔は10ms単位で 4（= 40ms）。
     static let settingsIntervalTicks: UInt16 = 4
@@ -95,9 +99,10 @@ final class StreamController: ObservableObject {
     /// ParameterPackStore が保持し、ContentView がこちらへ写す。
     private(set) var streamMode: StreamMode = .t61
 
-    /// ペイロードの送信先。ContentView が BLEManager の書き込みへつなぐ。
+    /// 生存の合図（動作 0xFF）専用の送信先。ContentView が
+    /// BLEManager の書き込み（応答なし）へつなぐ。
     var sendPayload: ((Data) -> Void)?
-    /// 制御フレーム（種別723、キープアライブを除く）の送信先。
+    /// 合図以外の送信先（種別723の制御、種別700、種別720）。
     /// ContentView が BLEManager の制御用書き込みへつなぐ。
     /// 未設定のときは sendPayload で送る（検証ハーネスで
     /// 送信先を1つだけ差し替えている項目との互換のため）。
@@ -290,7 +295,7 @@ final class StreamController: ObservableObject {
         handshakeGeneration += 1
         let generation = handshakeGeneration
         handshakePending = true
-        sendPayload?(DongleProtocol.handshakePayload(now: Date()))
+        sendControl(DongleProtocol.handshakePayload(now: Date()))
         handshakeTimer?.invalidate()
         handshakeTimer = Timer.scheduledTimer(
             withTimeInterval: Self.handshakeTimeout, repeats: false
@@ -338,7 +343,7 @@ final class StreamController: ObservableObject {
         deviceStateSynced = false
         stateSyncStep = .pointer
         stateSyncMagic = UInt32.random(in: 0...0x7FFF_FFFF)
-        sendPayload?(DongleProtocol.readMemoryPayload(
+        sendControl(DongleProtocol.readMemoryPayload(
             address: DongleProtocol.currentRecordPointerAddress,
             length: 4, magic: stateSyncMagic))
         armStateSyncTimer(generation: generation)
@@ -367,7 +372,7 @@ final class StreamController: ObservableObject {
             stateSyncFrequencyAddress =
                 pointer + DongleProtocol.recordFrequencyOffset
             stateSyncStep = .frequency
-            sendPayload?(DongleProtocol.readMemoryPayload(
+            sendControl(DongleProtocol.readMemoryPayload(
                 address: stateSyncFrequencyAddress,
                 length: 4, magic: stateSyncMagic))
             armStateSyncTimer(generation: stateSyncGeneration)

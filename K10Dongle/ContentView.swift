@@ -89,8 +89,8 @@ struct ContentView: View {
                 streamController.sendPayload = { payload in
                     bleManager.write(DongleProtocol.buildFrame(payload: payload))
                 }
-                // 制御フレーム（種別723、キープアライブを除く）は
-                // 制御用の書き込み（応答あり・1件ずつ）で送る。
+                // 生存の合図以外の送信は、制御用の書き込み
+                // （応答あり・1件ずつ・エラー時は送り直し）で送る。
                 streamController.sendControlPayload = { payload in
                     bleManager.writeControl(DongleProtocol.buildFrame(payload: payload))
                 }
