@@ -14,7 +14,7 @@ import Foundation
 /// 再生側（LivePlayback）の開始・停止は、流しの状態も
 /// あわせて ContentView が決める（流しが動いている間だけ
 /// 回し、止まったら止める）。
-final class LiveAudioController {
+final class LiveAudioController: ObservableObject {
     /// PCM（320 サンプル単位）の渡し先。ContentView が
     /// LivePlayback へつなぐ。
     var onPCM: (([Int16]) -> Void)?

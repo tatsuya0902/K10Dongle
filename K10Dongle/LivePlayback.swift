@@ -28,7 +28,7 @@ import AVFoundation
 /// 開始・停止は ContentView が決める（ライブ再生が有効で、
 /// 接続していて、流しの意図がある間だけ start を呼ぶ）。
 /// ライブ再生オフ、または流し停止のときは stop で止める。
-final class LivePlayback {
+final class LivePlayback: ObservableObject {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let format: AVAudioFormat
