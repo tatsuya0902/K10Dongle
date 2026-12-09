@@ -19,6 +19,11 @@ import Foundation
 /// - 流している間は、種別723の状態問い合わせ（動作 0xFF）を約2秒ごとに
 ///   送る。本体は合図が5秒途絶えると自動で止まる仕様なので、この問い
 ///   合わせが生存の合図を兼ねる
+/// - 合図の送信はタイマーと受信駆動の併用。バックグラウンドでは
+///   タイマーが回らないため、受信（notify）のたびに呼ばれる
+///   noteReceivedActivity でも、前回の合図から一定時間を超えて
+///   いたら合図を送る。流している間は枠が届き続けるので、画面を
+///   開いていなくても合図が途絶えない
 /// - 停止は種別723の動作 0
 /// - 周波数の変更は種別723の動作7で本体へ送る（本体側の確定
 ///   仕様、dongle14）。接続していなければ送らない。流している
@@ -62,6 +67,15 @@ final class StreamController: ObservableObject {
 
     private var keepaliveTimer: Timer?
     private let keepaliveInterval: TimeInterval = 2.0
+    /// 受信駆動の合図を送る間隔の目安（秒）。タイマーの間隔
+    /// （2秒）より少し長くし、フォアグラウンドでは従来どおり
+    /// タイマー側が先に送る。本体の自動停止は5秒途絶えたとき
+    /// なので、バックグラウンドで受信のたびに判定しても
+    /// 間隔はこの値＋枠1つ分で収まる。
+    static let receiveDrivenKeepaliveThreshold: TimeInterval = 2.5
+    /// 直近に生存の合図（動作 0xFF）を送った時刻。タイマーと
+    /// 受信駆動の両方の送信で更新する。
+    private var lastKeepaliveAt: Date?
 
     // MARK: - 操作
 
@@ -176,7 +190,7 @@ final class StreamController: ObservableObject {
     /// 崩さないこと（動作8は開始の後に送るのが確定仕様）。
     private func beginCapture() {
         sendAction(1)
-        sendAction(0xFF)
+        sendKeepalive(now: Date())
         sendPayload?(DongleProtocol.captureSettingsPayload(
             intervalTicks: Self.settingsIntervalTicks,
             maxPayloadBytes: Self.settingsMaxPayloadBytes))
@@ -206,12 +220,35 @@ final class StreamController: ObservableObject {
         keepaliveTimer = Timer.scheduledTimer(
             withTimeInterval: keepaliveInterval, repeats: true
         ) { [weak self] _ in
-            self?.sendAction(0xFF)
+            self?.sendKeepalive(now: Date())
         }
     }
 
     private func stopKeepalive() {
         keepaliveTimer?.invalidate()
         keepaliveTimer = nil
+        lastKeepaliveAt = nil
+    }
+
+    /// 生存の合図（動作 0xFF）を送り、送った時刻を残す。
+    /// タイマーと受信駆動の両方からここを通す。
+    private func sendKeepalive(now: Date) {
+        lastKeepaliveAt = now
+        sendAction(0xFF)
+    }
+
+    /// 受信（notify）のたびに StreamReceiver から呼ばれる。
+    /// バックグラウンドではタイマーが回らないため、前回の
+    /// 合図から一定時間を超えていたら、受信をきっかけに合図を
+    /// 送る。フォアグラウンドではタイマー（2秒間隔）が先に
+    /// 送っているので、ここから送ることはほぼ無い。
+    func noteReceivedActivity(now: Date = Date()) {
+        guard wantsStreaming, isConnected else { return }
+        if let lastKeepaliveAt,
+           now.timeIntervalSince(lastKeepaliveAt)
+            < Self.receiveDrivenKeepaliveThreshold {
+            return
+        }
+        sendKeepalive(now: now)
     }
 }

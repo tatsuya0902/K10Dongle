@@ -25,6 +25,16 @@ struct ContentView: View {
                 streamReceiver.onControlResponse = { payload in
                     streamController.handleResponse(payload: payload)
                 }
+                streamReceiver.onReceiveActivity = {
+                    streamController.noteReceivedActivity()
+                }
+                // 状態の復元で、画面が出る前に購読まで戻って
+                // いた場合は、接続の変化が届かないため、ここで
+                // StreamController 側の状態を合わせる（流しの
+                // 開始手順を送り直す）。
+                if bleManager.connectionState == .subscribed {
+                    streamController.handleSubscribed()
+                }
                 // 信号トリガー保存のセッション開始に要る情報は、
                 // 押された時点ではなく一致した時点の方式データと
                 // 周波数で組み立てる。モードは選択中のものを使い、

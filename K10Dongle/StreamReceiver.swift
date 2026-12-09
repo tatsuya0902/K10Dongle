@@ -61,6 +61,9 @@ final class StreamReceiver: ObservableObject {
     var rssiProvider: (() -> Int?)?
     /// 種別723の応答の渡し先。ContentView が StreamController へつなぐ。
     var onControlResponse: ((Data) -> Void)?
+    /// 受信のたびの通知先。ContentView が StreamController の
+    /// 受信駆動の合図（noteReceivedActivity）へつなぐ。
+    var onReceiveActivity: (() -> Void)?
     /// トリガー保存のセッション開始に要る情報の供給元。
     /// ContentView が、現在の方式データと周波数から組み立てて返す。
     /// セッションを始められない状態（方式データが無い等）では nil。
@@ -158,6 +161,10 @@ final class StreamReceiver: ObservableObject {
     // MARK: - 受信
 
     func receive(_ data: Data) {
+        // 受信駆動の合図の判定は、届いた時点で先に行う
+        // （バックグラウンドでタイマーが止まっていても、
+        // 枠が届くたびに合図の間隔を確かめられるように）。
+        onReceiveActivity?()
         let now = Date()
         let rssi = rssiProvider?()
         captureBaselineIfNeeded()

@@ -17,6 +17,13 @@ import CoreBluetooth
 ///
 /// 受信したバイト列はそのまま SessionRecorder へ渡す。
 /// バイト列の意味づけ（フレームの切り分けや復号）はこの層では行わない。
+///
+/// バックグラウンド対応: Info.plist の UIBackgroundModes
+/// （bluetooth-central）で、画面を閉じても接続と受信を続け
+/// られる。あわせて CBCentralManager に復元用の識別子を渡し、
+/// アプリがシステムに終了させられても、BLE のイベントで
+/// 起こされたときに willRestoreState で接続中だった端末と
+/// 特性を取り戻して購読を再開する。
 final class BLEManager: NSObject, ObservableObject {
     enum ConnectionState: Equatable {
         case bluetoothUnavailable
@@ -47,6 +54,8 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     static let serviceUUID = CBUUID(string: "0000ff12-0000-1000-8000-00805f9b34fb")
+    /// 状態の復元用の識別子。CBCentralManager の生成時に渡す。
+    static let restoreIdentifier = "k10dongle.central"
     static let readCharacteristicUUID = CBUUID(string: "0000fff1-0000-1000-8000-00805f9b34fb")
     static let writeCharacteristicUUID = CBUUID(string: "0000fff2-0000-1000-8000-00805f9b34fb")
     static let notifyCharacteristicUUID = CBUUID(string: "0000fff3-0000-1000-8000-00805f9b34fb")
@@ -87,12 +96,19 @@ final class BLEManager: NSObject, ObservableObject {
     private var fallbackToSelectionOnDisconnect = false
     /// 本人の操作による切断（切断イベントで未接続へ戻す）
     private var userInitiatedDisconnect = false
+    /// 状態の復元で引き受けた接続を確認中。サービスの確認が
+    /// 取れたら識別子を保存し直し、取れなければ切断して
+    /// 未接続へ戻す。
+    private var restoringConnection = false
     /// 選び直しの切断（切断イベントで選択式スキャンを始める）
     private var reselectAfterDisconnect = false
 
     override init() {
         super.init()
-        central = CBCentralManager(delegate: self, queue: .main)
+        central = CBCentralManager(
+            delegate: self, queue: .main,
+            options: [CBCentralManagerOptionRestoreIdentifierKey:
+                        Self.restoreIdentifier])
     }
 
     // MARK: - 操作
@@ -217,6 +233,7 @@ final class BLEManager: NSObject, ObservableObject {
         peripheral = nil
         writeCharacteristic = nil
         readCharacteristic = nil
+        restoringConnection = false
         endRSSIPolling()
     }
 }
@@ -227,6 +244,51 @@ extension BLEManager: CBCentralManagerDelegate {
             connectionState = .bluetoothUnavailable
         } else if connectionState == .bluetoothUnavailable {
             connectionState = .idle
+        }
+    }
+
+    /// 状態の復元。アプリがシステムに終了させられ、BLE の
+    /// イベントで起こし直されたときに呼ばれる。接続中だった
+    /// 端末があれば引き受け、サービスの確認からやり直して
+    /// 購読まで戻す。確認が取れなければ切断して未接続へ戻す
+    /// （購読中のまま表示が残ることはない）。
+    /// 端末が無く、スキャン中だった形跡だけがある場合は、
+    /// 一覧の表示状態だけを戻す。
+    func centralManager(_ central: CBCentralManager,
+                        willRestoreState dict: [String: Any]) {
+        let restored = dict[CBCentralManagerRestoredStatePeripheralsKey]
+            as? [CBPeripheral] ?? []
+        guard let target = restored.first else {
+            if dict[CBCentralManagerRestoredStateScanServicesKey] != nil {
+                selectionActive = true
+                connectionState = .scanning
+            }
+            return
+        }
+        peripheral = target
+        target.delegate = self
+        restoringConnection = true
+        switch target.state {
+        case .connected:
+            connectionState = .connected
+            target.discoverServices([Self.serviceUUID])
+            beginRSSIPolling()
+        case .connecting:
+            connectionState = .connecting
+        case .disconnected:
+            // 切れた状態で復元されたら、保存済みの端末の
+            // ときだけ直接接続を試み直す。それ以外は引き
+            // 受けない。
+            if target.identifier == SavedDeviceStore.load() {
+                connectingSavedDevice = true
+                connectionState = .connecting
+                central.connect(target, options: nil)
+            } else {
+                restoringConnection = false
+                peripheral = nil
+            }
+        default:
+            connectionState = .connecting
         }
     }
 
@@ -261,6 +323,7 @@ extension BLEManager: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager,
                         didFailToConnect peripheral: CBPeripheral,
                         error: Error?) {
+        restoringConnection = false
         if connectingSavedDevice {
             // 保存済みの端末へつながらなかったら、選択式
             // スキャンへ落ちる。
@@ -344,9 +407,15 @@ extension BLEManager: CBPeripheralDelegate {
 
     /// 透過サービスを確認できた。本人選択の候補なら、その
     /// 識別子を保存して次回から直接接続できるようにする。
+    /// 状態の復元で引き受けた接続も、確認が取れた時点で
+    /// 識別子を保存し直す。
     private func handleServiceVerified(_ peripheral: CBPeripheral) {
         if verifyingCandidate {
             verifyingCandidate = false
+            SavedDeviceStore.save(peripheral.identifier)
+        }
+        if restoringConnection {
+            restoringConnection = false
             SavedDeviceStore.save(peripheral.identifier)
         }
         if connectingSavedDevice {
@@ -356,12 +425,17 @@ extension BLEManager: CBPeripheralDelegate {
 
     /// 透過サービスが無い端末だった。候補は切断して一覧へ
     /// 戻り、保存済み端末の場合は選択式スキャンへ落ちる。
+    /// 状態の復元で引き受けた接続は、切断して未接続へ戻す。
     private func handleServiceVerificationFailed(_ peripheral: CBPeripheral) {
         if verifyingCandidate {
             rejectingCandidate = true
             central.cancelPeripheralConnection(peripheral)
         } else if connectingSavedDevice {
             fallbackToSelectionOnDisconnect = true
+            central.cancelPeripheralConnection(peripheral)
+        } else if restoringConnection {
+            // 切断イベントの既定の分岐で未接続へ戻る。
+            // restoringConnection は clearConnection で下りる。
             central.cancelPeripheralConnection(peripheral)
         }
     }
