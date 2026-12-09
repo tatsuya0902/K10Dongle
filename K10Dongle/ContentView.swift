@@ -229,13 +229,20 @@ struct ContentView: View {
         updateLivePlaybackRunning()
     }
 
-    /// 再生側を回すのは、ライブ再生が有効で、接続していて、
-    /// 流しの意図がある間だけ。回している間は、復号音声が
-    /// 無い間も無音を流し続ける（LivePlayback 側の仕組み）。
-    /// ライブ再生オフ、または流し停止のときは止める。
+    /// 再生側を回すのは、接続していて流しの意図がある間。
+    /// ライブ再生の設定とは切り離してあり、回している間は
+    /// 復号音声が無い間も無音を流し続ける（LivePlayback
+    /// 側の仕組み）。音声を流し続けることで、バック
+    /// グラウンドでもアプリが生き続けて接続が保たれる
+    /// 土台になる。復号音声を鳴らすかどうかは、ライブ
+    /// 再生の有効・無効（liveAudio.isActive）に合わせる。
+    /// 切断・流し停止のときは止めて、音声セッションも
+    /// 解放する。
     private func updateLivePlaybackRunning() {
-        if liveAudio.isActive && streamController.isConnected
-            && streamController.wantsStreaming {
+        if LiveAudioController.shouldRunOutput(
+            isConnected: streamController.isConnected,
+            wantsStreaming: streamController.wantsStreaming) {
+            livePlayback.setAudible(liveAudio.isActive)
             livePlayback.start()
         } else {
             livePlayback.stop()

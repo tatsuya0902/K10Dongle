@@ -25,9 +25,12 @@ import AVFoundation
 ///   たまった分を捨ててやり直す（遅れが積み上がったままに
 ///   ならないように）
 ///
-/// 開始・停止は ContentView が決める（ライブ再生が有効で、
-/// 接続していて、流しの意図がある間だけ start を呼ぶ）。
-/// ライブ再生オフ、または流し停止のときは stop で止める。
+/// 開始・停止は ContentView が決める（接続していて、流し
+/// の意図がある間は start を呼び、切断・停止で stop を
+/// 呼ぶ）。回し続けること自体が接続維持の土台なので、
+/// ライブ再生の設定とは切り離してある。復号音声を鳴らす
+/// かどうかは setAudible で別に切り替え、鳴らさない間は
+/// 無音だけが流れる。
 final class LivePlayback: ObservableObject {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
@@ -35,6 +38,9 @@ final class LivePlayback: ObservableObject {
 
     private let queue = DispatchQueue(label: "k10dongle.liveplayback")
     private var running = false
+    /// 復号音声を鳴らすかどうか。false の間は届いた PCM を
+    /// 捨て、無音だけを流す（出力経路は回し続ける）。
+    private var audible = true
     /// スケジュール済みで未再生のサンプル数
     private var queuedSamples = 0
     /// 開始・停止・捨て直しの世代。古い世代の完了コールバックを
@@ -72,6 +78,14 @@ final class LivePlayback: ObservableObject {
         queue.async { [weak self] in self?.appendLocked(samples) }
     }
 
+    /// 復号音声を鳴らすかどうかを切り替える。出力経路を
+    /// 回し続けるかどうか（start／stop）とは独立。
+    /// 鳴らさない側へ切り替えるときは、たまっている復号
+    /// 音声を捨てて無音だけにする。
+    func setAudible(_ audible: Bool) {
+        queue.async { [weak self] in self?.setAudibleLocked(audible) }
+    }
+
     // MARK: - 内部（queue の中だけで触る）
 
     private func startLocked() {
@@ -102,8 +116,20 @@ final class LivePlayback: ObservableObject {
         queuedSamples = 0
     }
 
+    private func setAudibleLocked(_ newValue: Bool) {
+        guard newValue != audible else { return }
+        audible = newValue
+        guard running, !newValue else { return }
+        // たまっている復号音声を捨て、無音だけにする。
+        generation += 1
+        player.stop()
+        queuedSamples = 0
+        player.play()
+        pumpSilence()
+    }
+
     private func appendLocked(_ samples: [Int16]) {
-        guard running else { return }
+        guard running, audible else { return }
         // 滞留が上限を超えたら、たまった分を捨ててやり直す。
         if queuedSamples + samples.count > Self.maxQueuedSamples {
             generation += 1

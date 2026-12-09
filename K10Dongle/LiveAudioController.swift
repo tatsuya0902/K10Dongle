@@ -11,9 +11,14 @@ import Foundation
 /// 選択中のモードが T61 で、方式データに T61 と M-CELP の
 /// 節がそろっているときに有効になる（shouldBeActive）。
 /// 有効・無効の切り替わりは onActivationChanged で知らせる。
-/// 再生側（LivePlayback）の開始・停止は、流しの状態も
-/// あわせて ContentView が決める（流しが動いている間だけ
-/// 回し、止まったら止める）。
+///
+/// 音を出すかどうか（shouldBeActive）と、再生側の出力
+/// 経路を回し続けるかどうかは分けて考える。出力経路は
+/// 接続維持の土台なので、ライブ再生が無効でも、接続
+/// していて流しの意図がある間は回し続ける
+/// （shouldRunOutput）。その間、復号音声は出ず無音だけが
+/// 流れる。再生側（LivePlayback）の開始・停止と、音を
+/// 出すかどうかの切り替えは ContentView が決める。
 final class LiveAudioController: ObservableObject {
     /// PCM（320 サンプル単位）の渡し先。ContentView が
     /// LivePlayback へつなぐ。
@@ -37,6 +42,15 @@ final class LiveAudioController: ObservableObject {
                                pack: ParameterPack?) -> Bool {
         guard enabled, mode == .t61, let pack else { return false }
         return pack.t61 != nil && pack.mcelp != nil
+    }
+
+    /// 再生側の出力経路を回し続ける条件（接続維持のため）。
+    /// ライブ再生の設定や復号の有効・無効とは切り離し、
+    /// 接続していて流しの意図がある間だけ true。復号
+    /// 音声を鳴らすかどうかは shouldBeActive で別に決まる。
+    static func shouldRunOutput(isConnected: Bool,
+                                wantsStreaming: Bool) -> Bool {
+        isConnected && wantsStreaming
     }
 
     /// 現在の設定・モード・方式データで状態を更新する。
