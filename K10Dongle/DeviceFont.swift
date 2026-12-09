@@ -311,6 +311,19 @@ struct DeviceFont {
         let scale = Double(maxWidthPx) / Double(width)
         return scale >= Self.minFitScale ? scale : nil
     }
+
+    /// 見やすさのための線の広げ量 (字形ピクセル単位、矩形の
+    /// 片側分)。字形データ自体は変えず、描画側 (BitmapText)
+    /// で各ピクセルの矩形をこの量だけ広げて描くための値。
+    /// 実機フォントは上部が点描状に疎らな字が多く、等倍でも
+    /// 細く見えるため、等倍で 0.25 とし、縮小 (fitScale) が
+    /// 掛かるほど大きくする。上限は 0.45 で、字形ピクセル
+    /// 1つ分の隙間が埋まり切らない範囲に収める。送り幅や
+    /// 枠の大きさはこの値では変えない。
+    static func boldExpansion(scale: Double) -> Double {
+        let s = min(max(scale, 0.1), 1.0)
+        return min(0.45, 0.25 / s)
+    }
 }
 
 /// フォントデータの保持と、ファイル取り込みを担う。

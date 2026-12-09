@@ -11,8 +11,26 @@ struct BitmapText: View {
     var font: DeviceFont
     var u: CGFloat
     var color: Color = .white
+    /// 呼び出し側が全文を幅に収めるために掛けた縮小率
+    /// (fitScale)。u には既に反映済みで、ここでは線の
+    /// 広げ量を決めるためだけに使う。
+    var scale: CGFloat = 1
 
     @Environment(\.displayScale) private var displayScale
+
+    /// 線の広げ量 (字形ピクセル単位、矩形の片側分)。
+    /// 日本語フォントと見出し用フォントが対象で、周波数の
+    /// 大数字・小数字はもともと太いので広げない。広げた
+    /// 矩形は文字列の枠 (幅 widthPx、高さ heightPx) の
+    /// 内側で止めるため、隣の文字や行へはみ出さない。
+    private var bold: CGFloat {
+        switch kind {
+        case .menu, .label:
+            return CGFloat(DeviceFont.boldExpansion(scale: Double(scale)))
+        case .huge, .small:
+            return 0
+        }
+    }
 
     private var widthPx: Int { font.textWidth(text, kind: kind) }
     /// 描画枠の高さ。種類の高さと、文字列に含まれる字形の
@@ -49,11 +67,20 @@ struct BitmapText: View {
                 else { continue }
                 let glyph = entry.glyph
                 for y in 0..<glyph.height {
-                    let y0 = snap(CGFloat(y) * u)
-                    let y1 = snap(CGFloat(y + 1) * u)
+                    // 線を見やすくするため、ピクセルの矩形を
+                    // bold の分だけ広げる。広げる範囲は文字列
+                    // の枠の内側までで止める (上下左右とも)。
+                    let top = max(0, CGFloat(y) - bold)
+                    let bottom = min(CGFloat(heightPx),
+                                     CGFloat(y + 1) + bold)
+                    let y0 = snap(top * u)
+                    let y1 = snap(bottom * u)
                     for x in 0..<glyph.width where glyph.pixel(x: x, y: y) {
-                        let x0 = snap(CGFloat(cursor + x) * u)
-                        let x1 = snap(CGFloat(cursor + x + 1) * u)
+                        let left = max(0, CGFloat(cursor + x) - bold)
+                        let right = min(CGFloat(widthPx),
+                                        CGFloat(cursor + x + 1) + bold)
+                        let x0 = snap(left * u)
+                        let x1 = snap(right * u)
                         path.addRect(CGRect(
                             x: x0, y: y0,
                             width: x1 - x0, height: y1 - y0))
@@ -109,7 +136,8 @@ struct MixedBitmapText: View {
             ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                 if segment.isBitmap {
                     BitmapText(text: segment.text, kind: kind,
-                               font: font, u: u * scale, color: color)
+                               font: font, u: u * scale, color: color,
+                               scale: scale)
                 } else {
                     // 標準フォントの文字は、等倍の大きさで置いて
                     // から scaleEffect で縮小し、外側の枠を
