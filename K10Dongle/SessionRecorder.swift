@@ -200,9 +200,14 @@ final class SessionRecorder: ObservableObject {
     /// CRC 不一致で捨てた枠は、crc = "ng" で、通し番号などを nil にして残す。
     /// - crc: "ok"（X25 一致）／"ffff"（CRC 欄が 0xFFFF で受理）／"ng"（不一致）
     /// - endPosition: シンボル通算位置（その枠の最後のシンボルまでの累計）
+    /// - lastAction: 本体が最後に受け取った種別723の動作番号
+    ///   （枠の +3。dongle19 から。dongle17 では 0）
+    /// - mode: 方式ビット（枠の +7 の bit0）の読み。"t98"／"t61"。
+    ///   記録と参考用で、状態の判定には使わない
     func appendStreamFrame(seq: UInt16?, endPosition: UInt32?, droppedTotal: UInt32?,
                            symbolCount: Int?, crc: String, payloadLength: Int,
-                           rssi: Int?, at date: Date = Date()) {
+                           rssi: Int?, lastAction: UInt8? = nil,
+                           modeIsT98: Bool? = nil, at date: Date = Date()) {
         guard isRecording, let streamFramesHandle, let startedAt else { return }
         writtenFrameCount += 1
         var line: [String: Any] = [
@@ -215,6 +220,8 @@ final class SessionRecorder: ObservableObject {
         if let endPosition { line["pos"] = Int(endPosition) }
         if let droppedTotal { line["dropped"] = Int(droppedTotal) }
         if let symbolCount { line["symbols"] = symbolCount }
+        if let lastAction { line["lastAction"] = Int(lastAction) }
+        if let modeIsT98 { line["mode"] = modeIsT98 ? "t98" : "t61" }
         writeJSONLine(line, to: streamFramesHandle)
     }
 

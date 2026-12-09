@@ -55,6 +55,16 @@ final class StreamReceiver: ObservableObject {
     @Published private(set) var signalLevel: Double = 0
     /// 直近に枠が届いている（信号がある）かどうか。
     @Published private(set) var signalPresent = false
+    /// 本体が最後に受け取った種別723の動作番号（流しの枠の
+    /// +3 の直近値。dongle19 から入る。dongle17 では 0）。
+    /// 「本体が最後に受けた命令」の手がかりとして記録と
+    /// 参考表示に使うだけで、状態の判定には使わない。
+    @Published private(set) var lastDeviceAction: UInt8?
+    /// 流しの枠の方式ビット（+7 の bit0）の直近値
+    /// （true = T98、false = T61。dongle19 から入る。
+    /// dongle17 では常に false）。記録と参考表示にとどめ、
+    /// 画面の状態を決める用途には使わない。
+    @Published private(set) var lastStreamModeIsT98: Bool?
     /// 同期が取れている（同期語が一致した、またはトリガー保存の
     /// セッションを開いている）かどうか。BUSY 表示の材料にする。
     @Published private(set) var syncLocked = false
@@ -117,6 +127,10 @@ final class StreamReceiver: ObservableObject {
     private var lastSequence: UInt16?
     private var lastEndPosition: UInt32?
     private var lastDroppedTotal: UInt32?
+    /// 枠のヘッダーに入っていた動作番号と方式ビットの直近値
+    /// （publish で表示用へ写す。記録と参考表示だけに使う）
+    private var latestDeviceAction: UInt8?
+    private var latestStreamModeIsT98: Bool?
 
     private var lastPublishedAt = Date.distantPast
 
@@ -208,12 +222,14 @@ final class StreamReceiver: ObservableObject {
                 let crcLabel = !frame.crcValid ? "ng"
                     : (frame.crcFieldWasFFFF ? "ffff" : "ok")
                 if type == DongleProtocol.streamType {
-                    let dropped = frame.crcValid
-                        ? DongleProtocol.parseStreamFrame(
-                            payload: frame.payload)?.droppedTotal
+                    let parsed = frame.crcValid
+                        ? DongleProtocol.parseStreamFrame(payload: frame.payload)
                         : nil
                     logStore.noteStreamFrame(
-                        crcValid: frame.crcValid, droppedTotal: dropped)
+                        crcValid: frame.crcValid,
+                        droppedTotal: parsed?.droppedTotal,
+                        lastAction: parsed?.lastAction,
+                        modeIsT98: parsed?.modeIsT98)
                 } else {
                     logStore.recordReceived(
                         type: type, payloadLength: frame.payload.count,
@@ -357,6 +373,8 @@ final class StreamReceiver: ObservableObject {
         let countersBefore = counterSnapshot()
         countFrames += 1
         countSymbols += frame.symbolCount
+        latestDeviceAction = frame.lastAction
+        latestStreamModeIsT98 = frame.modeIsT98
         // 信号表示の材料: 枠のシンボルの信頼度の平均をならす。
         lastFrameAt = now
         if !frame.symbols.isEmpty {
@@ -479,7 +497,9 @@ final class StreamReceiver: ObservableObject {
                 seq: frame.sequence, endPosition: frame.symbolEndPosition,
                 droppedTotal: frame.droppedTotal, symbolCount: frame.symbolCount,
                 crc: crcFieldWasFFFF ? "ffff" : "ok",
-                payloadLength: payloadLength, rssi: rssi, at: at)
+                payloadLength: payloadLength, rssi: rssi,
+                lastAction: frame.lastAction, modeIsT98: frame.modeIsT98,
+                at: at)
             recorder.appendFrame(bits: frame.bits, soft: frame.soft,
                                  rssi: rssi, at: at)
             // 方式が要るセッションでは、通算位置つきの詳細記録も残す
@@ -721,6 +741,8 @@ final class StreamReceiver: ObservableObject {
         crcFailures = countCRC
         totalSymbols = countSymbols
         bleLostFrames = countLost
+        lastDeviceAction = latestDeviceAction
+        lastStreamModeIsT98 = latestStreamModeIsT98
         // 表示の「取りこぼし」は本体側で落とした数なので、
         // 枠内の「落とした累計」の増分で数えた値を使う。
         // 通算位置の連続性から求めた残りの飛びは集計（summary）にだけ残す。

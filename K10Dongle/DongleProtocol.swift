@@ -228,17 +228,33 @@ enum DongleProtocol {
     // MARK: - 種別 728（シンボル列の枠）のパース
     //
     // 並びは本体側の確定仕様（DONGLE-IMAGE11-RESULT.md）のとおり。
+    // dongle19 で、+3 と +7 に別の値が入るようになった（下記）。
     //
     //   +0  種別 u16le = 728
-    //   +2  サイズ u16le（ペイロード全体 - 4）
+    //   +2  サイズ（下位バイトのみ使う。ペイロード全体 - 4）
+    //   +3  本体が最後に受け取った種別723の動作番号
+    //       （dongle19 から。ポート2＝BLE から来たものだけが
+    //       記録される。dongle17 ではサイズの上位バイトで、
+    //       サイズが 256 未満のため常に 0）
     //   +4  通し番号 u16le
-    //   +6  ペイロード長 u16le（シンボルデータのバイト数）
+    //   +6  ペイロード長（下位バイトのみ使う。シンボルデータ
+    //       のバイト数）
+    //   +7  方式ビット（bit0: 1 = T98、0 = T61。dongle19 から。
+    //       dongle17 ではペイロード長の上位バイトで、長さが
+    //       256 未満のため常に 0、つまり T61 になる）
     //   +8  シンボル通算位置 u32le（この枠の最後のシンボルまでの、
     //       本体がリングへ書いたシンボル総数の累計）
     //   +12 落としたシンボル数の累計 u32le（リングで上書きされて
     //       送れなかった分）
     //   +16 シンボルデータ（1バイトに2シンボル、下位ニブルが先。
     //       この枠のシンボル数はペイロード長×2）
+    //
+    // サイズとペイロード長は下位バイトだけで読む。ペイロード
+    // 長は設定の上限でも 112 バイト、枠全体でも 128 バイト
+    // 未満で、どちらも 256 未満に収まるため、dongle17 の枠を
+    // 下位バイトだけで読んでも従来の読みと一致する。上位
+    // バイトまで使うと、dongle19 では動作番号や方式ビットが
+    // 混ざって大きな値に化ける。
     //
     // シンボルの詰め方は watch_live.py の unpack_symbols で確認済み。
     // 1シンボルは4ビットで、下位2ビットが dibit、上位2ビットが信頼度。
@@ -253,6 +269,16 @@ enum DongleProtocol {
         let symbolEndPosition: UInt32
         /// 本体側で落としたシンボル数の累計
         let droppedTotal: UInt32
+        /// 本体が最後に受け取った種別723の動作番号（+3）。
+        /// dongle19 から入る。dongle17 では常に 0。
+        /// 「本体が最後に受けた命令」の手がかりとして記録に
+        /// 残すだけで、状態の判定には使わない。
+        let lastAction: UInt8
+        /// 方式ビット（+7 の bit0）。true = T98、false = T61。
+        /// dongle19 から入る。dongle17 では常に false。
+        /// 記録と参考表示にとどめ、画面の状態を決める用途
+        /// には使わない。
+        let modeIsT98: Bool
         /// 展開したシンボル列
         let symbols: [(dibit: UInt8, confidence: UInt8)]
 
@@ -273,7 +299,10 @@ enum DongleProtocol {
     static func parseStreamFrame(payload: Data) -> StreamFrame? {
         let bytes = [UInt8](payload)
         guard bytes.count >= 16, bytes.u16LE(at: 0) == streamType else { return nil }
-        let declaredLength = Int(bytes.u16LE(at: 6))
+        // ペイロード長は下位バイト（+6）だけを使う。+7 は
+        // 方式ビット（dongle19）で、上位バイトまで読むと
+        // 256 大きく化ける。
+        let declaredLength = Int(bytes[6])
         let available = bytes.count - 16
         let dataLength = min(declaredLength, available)
         var symbols: [(dibit: UInt8, confidence: UInt8)] = []
@@ -284,9 +313,11 @@ enum DongleProtocol {
         }
         return StreamFrame(
             sequence: bytes.u16LE(at: 4),
-            payloadLength: bytes.u16LE(at: 6),
+            payloadLength: UInt16(bytes[6]),
             symbolEndPosition: bytes.u32LE(at: 8),
             droppedTotal: bytes.u32LE(at: 12),
+            lastAction: bytes[3],
+            modeIsT98: bytes[7] & 1 != 0,
             symbols: symbols)
     }
 

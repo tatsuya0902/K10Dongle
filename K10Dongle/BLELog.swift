@@ -24,7 +24,9 @@ import Foundation
 /// - rxStream: 流しの枠（種別728）の集計。件数が多いため、
 ///   1件ごとに残さず、たまった分をまとめて1行にする
 ///   （枠の件数、CRC 不一致の件数、本体側で落とした
-///   シンボル数の累計の直近値）
+///   シンボル数の累計の直近値、本体が最後に受け取った
+///   種別723の動作番号と方式ビットの直近値。dongle19
+///   から入る値で、dongle17 では動作番号 0・T61 になる）
 /// - conn: 接続の節目（スキャン開始、発見、接続、購読
 ///   成立、切断、接続失敗）
 ///
@@ -80,6 +82,13 @@ final class BLELogStore {
     private var streamFrames = 0
     private var streamCRCFailures = 0
     private var streamDroppedTotal: UInt32 = 0
+    /// 流しの枠のヘッダー（+3）に入っていた、本体が最後に
+    /// 受け取った種別723の動作番号の直近値。解釈できた枠
+    /// が来るまでは nil。
+    private var streamLastAction: UInt8?
+    /// 流しの枠のヘッダー（+7 の bit0）の方式ビットの直近値
+    /// （true = T98）。解釈できた枠が来るまでは nil。
+    private var streamModeIsT98: Bool?
 
     init(fileURL: URL,
          maxLines: Int = BLELogStore.defaultMaxLines,
@@ -246,7 +255,12 @@ final class BLELogStore {
     /// 流しの枠（種別728）を受けたことを集計へ足す。
     /// 1件ごとには残さず、たまった分を flushStreamSummary
     /// （または他の記録のついで）で1行にする。
+    /// lastAction（本体が最後に受け取った種別723の動作番号）と
+    /// modeIsT98（方式ビット）は、解釈できた枠のときだけ
+    /// 渡される。集計の行には直近値を入れる。
     func noteStreamFrame(crcValid: Bool, droppedTotal: UInt32?,
+                         lastAction: UInt8? = nil,
+                         modeIsT98: Bool? = nil,
                          now: Date = Date()) {
         queue.sync {
             if crcValid {
@@ -256,6 +270,12 @@ final class BLELogStore {
             }
             if let droppedTotal {
                 streamDroppedTotal = droppedTotal
+            }
+            if let lastAction {
+                streamLastAction = lastAction
+            }
+            if let modeIsT98 {
+                streamModeIsT98 = modeIsT98
             }
             if streamFrames + streamCRCFailures
                 >= Self.streamFlushThreshold {
@@ -302,13 +322,20 @@ final class BLELogStore {
 
     private func flushStreamSummaryLocked(now: Date) {
         guard streamFrames > 0 || streamCRCFailures > 0 else { return }
-        appendLineLocked(Self.jsonLine([
+        var fields: [String: Any] = [
             "event": "rxStream",
             "t": Self.epochMilliseconds(now),
             "frames": streamFrames,
             "crcNg": streamCRCFailures,
             "droppedTotal": Int(streamDroppedTotal),
-        ]))
+        ]
+        if let streamLastAction {
+            fields["lastAction"] = Int(streamLastAction)
+        }
+        if let streamModeIsT98 {
+            fields["mode"] = streamModeIsT98 ? "t98" : "t61"
+        }
+        appendLineLocked(Self.jsonLine(fields))
         streamFrames = 0
         streamCRCFailures = 0
     }
