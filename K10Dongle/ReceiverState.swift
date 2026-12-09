@@ -14,13 +14,23 @@ struct MemoryChannel: Codable, Equatable {
 }
 
 /// メモリーのグループ（分類）。デジ簡・特小・消防はアプリに
-/// あらかじめ入っているプリセットのグループで、ユーザーは
+/// あらかじめ入っているプリセットのグループ、r30 は IC-R30
+/// プリセットから取り込んだ区間ごとのグループ、ユーザーは
 /// 利用者が登録したチャンネル（従来のメモリー）のグループ。
-enum MemoryGroup: String, CaseIterable {
+enum MemoryGroup: Equatable {
     case digisimple
     case tokusho
     case fire
+    case r30(Int)
     case user
+
+    /// グループ選択に出す並び（デジ簡・特小・消防、R30 の
+    /// 区間、ユーザーの順）
+    static var all: [MemoryGroup] {
+        [.digisimple, .tokusho, .fire]
+            + R30Presets.sections.indices.map { .r30($0) }
+            + [.user]
+    }
 
     /// グループ選択の画面と、チャンネル一覧の題に出す名前
     var title: String {
@@ -28,12 +38,25 @@ enum MemoryGroup: String, CaseIterable {
         case .digisimple: return "デジ簡"
         case .tokusho: return "特小"
         case .fire: return "消防"
+        case .r30(let index): return R30Presets.sections[index].title
         case .user: return "ユーザー"
         }
     }
 
     /// プリセットのグループかどうか（ユーザーは利用者登録分）
     var isPreset: Bool { self != .user }
+
+    /// 呼び出しでアナログの経路（流し停止・ドングル解除・
+    /// 同調）を使うグループ。アナログのチャンネルはドングル
+    /// モード中は本体から音が出ないため、デジタルの経路
+    /// （周波数と方式の反映）とは分ける。ユーザーグループは
+    /// 従来どおり周波数・方式の反映を使う。
+    var usesAnalogRecall: Bool {
+        switch self {
+        case .tokusho, .r30: return true
+        default: return false
+        }
+    }
 }
 
 /// プリセットとユーザー登録分を共通に扱うためのチャンネル表現。
@@ -125,6 +148,14 @@ enum MemoryPresets {
         case .digisimple: return digisimple
         case .tokusho: return tokusho
         case .fire: return fire
+        case .r30(let index):
+            let section = R30Presets.sections[index]
+            return section.channels.enumerated().map { offset, channel in
+                MemoryEntry(
+                    group: group, number: offset + 1,
+                    frequencyHz: channel.frequencyHz, mode: nil,
+                    stepHz: section.stepHz, name: channel.name)
+            }
         case .user: return []
         }
     }
@@ -499,8 +530,9 @@ final class ReceiverState: ObservableObject {
 
     /// プリセットのチャンネルを呼び出す。デジタルのグループは
     /// 従来のメモリー呼び出しと同じく周波数と方式を反映する。
-    /// 特小（アナログ）は、ドングルモード中は本体から音が出ない
-    /// ため、専用の依頼（onAnalogChannelRequested）へ回す。
+    /// アナログのグループ（特小と R30）は、ドングルモード中は
+    /// 本体から音が出ないため、専用の依頼
+    /// （onAnalogChannelRequested）へ回す。
     private func recallPreset(group: MemoryGroup, index: Int) {
         let list = MemoryPresets.channels(for: group)
         guard list.indices.contains(index) else { return }
@@ -510,7 +542,7 @@ final class ReceiverState: ObservableObject {
         currentChannelNumber = nil
         currentPresetIndex = index
         memoryStepOverride = nil
-        if group == .tokusho {
+        if group.usesAnalogRecall {
             onAnalogChannelRequested?(entry.frequencyHz)
         } else {
             onFrequencyChangeRequested?(entry.frequencyHz)
@@ -588,7 +620,7 @@ final class ReceiverState: ObservableObject {
                 ListRow(title: "\(option.label)k")
             }
         case .memoryKindSelect:
-            return MemoryGroup.allCases.map { group in
+            return MemoryGroup.all.map { group in
                 ListRow(title: group.title,
                         detail: group == memoryGroup ? "●" : nil)
             }
@@ -677,7 +709,7 @@ final class ReceiverState: ObservableObject {
             openScreen(.receive)
         case .memoryChannelList:
             openScreen(.memoryKindSelect,
-                       selection: MemoryGroup.allCases.firstIndex(of: browsingGroup) ?? 0)
+                       selection: MemoryGroup.all.firstIndex(of: browsingGroup) ?? 0)
         }
     }
 
@@ -722,7 +754,7 @@ final class ReceiverState: ObservableObject {
                 openScreen(.receive)
             }
         case .memoryKindSelect:
-            browsingGroup = MemoryGroup.allCases[selectionIndex]
+            browsingGroup = MemoryGroup.all[selectionIndex]
             // 使用中のグループを開いたら、呼び出し中の位置から
             // 一覧を始める。
             var initial = 0
@@ -1316,7 +1348,7 @@ final class ReceiverState: ObservableObject {
             // グループが空でもプリセットへ辿り着けるようにする
             // ため。
             openScreen(.memoryKindSelect,
-                       selection: MemoryGroup.allCases.firstIndex(of: memoryGroup) ?? 0)
+                       selection: MemoryGroup.all.firstIndex(of: memoryGroup) ?? 0)
         }
     }
 
