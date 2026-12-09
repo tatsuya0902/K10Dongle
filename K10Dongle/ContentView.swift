@@ -60,6 +60,11 @@ struct ContentView: View {
                 streamController.onStartRequested = {
                     streamReceiver.resetTracking()
                 }
+                // 意図しない停止からの自動再開を上限まで繰り返して
+                // 諦めたときは、止まったことが分かるよう通知に出す。
+                streamController.onAutoRestartGaveUp = {
+                    receiverState.setNotice("本体が停止しました")
+                }
                 recorder.streamSummaryProvider = {
                     streamReceiver.sessionSummary()
                 }

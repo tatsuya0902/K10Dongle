@@ -32,6 +32,12 @@ import Foundation
 ///   動作7 → 開始手順（合図とモードの送り直しを含む）」の
 ///   順で送り直す
 /// - 状態は 723 の応答フラグで判定する（0 = 停止中、0以外 = 取り込み中）
+/// - 自分から停止を送っていないのに本体が止まっていたら、本体側の
+///   自動停止（合図の途絶など）とみなし、開始手順を送り直して
+///   再開する。バックグラウンドで合図が間に合わず本体が止まっても、
+///   戻ってきたときに止まったままにならないようにするため。
+///   ただし短時間（30秒以内）に繰り返す場合（5回まで）は暴走と
+///   みなして諦め、従来どおり停止状態にして通知で知らせる
 /// - 接続が切れたら合図を止める。再接続したら、本人が開始したままの
 ///   意図が残っていれば、開始から流し直す
 final class StreamController: ObservableObject {
@@ -68,19 +74,33 @@ final class StreamController: ObservableObject {
     private var keepaliveTimer: Timer?
     private let keepaliveInterval: TimeInterval = 2.0
     /// 受信駆動の合図を送る間隔の目安（秒）。タイマーの間隔
-    /// （2秒）より少し長くし、フォアグラウンドでは従来どおり
+    /// （2秒）より短くし、フォアグラウンドでは従来どおり
     /// タイマー側が先に送る。本体の自動停止は5秒途絶えたとき
     /// なので、バックグラウンドで受信のたびに判定しても
     /// 間隔はこの値＋枠1つ分で収まる。
-    static let receiveDrivenKeepaliveThreshold: TimeInterval = 2.5
+    static let receiveDrivenKeepaliveThreshold: TimeInterval = 1.5
     /// 直近に生存の合図（動作 0xFF）を送った時刻。タイマーと
     /// 受信駆動の両方の送信で更新する。
     private var lastKeepaliveAt: Date?
+
+    /// 意図しない停止からの自動再開を数える窓（秒）と上限。
+    /// この窓の中で上限まで再開しても止まり続ける場合は、
+    /// 本体側に再開しても直らない事情があるとみなして諦める。
+    static let autoRestartWindow: TimeInterval = 30
+    static let autoRestartLimit = 5
+    /// 自動再開の履歴（送った時刻）。窓より古いものは数えない。
+    /// 開始への応答が来ても消さない（開始直後に止まる繰り返しも
+    /// 暴走として数えるため）。開始・停止・切断の区切りで消す。
+    private var autoRestartTimes: [Date] = []
+    /// 自動再開を上限まで繰り返して諦めたときに呼ばれる。
+    /// ContentView が通知へつなぐ。
+    var onAutoRestartGaveUp: (() -> Void)?
 
     // MARK: - 操作
 
     func startStreaming() {
         wantsStreaming = true
+        autoRestartTimes.removeAll()
         onStartRequested?()
         beginCapture()
         startKeepalive()
@@ -89,6 +109,7 @@ final class StreamController: ObservableObject {
     func stopStreaming() {
         wantsStreaming = false
         retuneRestartPending = false
+        autoRestartTimes.removeAll()
         stopKeepalive()
         isStreaming = false
         sendAction(0)
@@ -153,6 +174,7 @@ final class StreamController: ObservableObject {
     func handleDisconnected() {
         isConnected = false
         retuneRestartPending = false
+        autoRestartTimes.removeAll()
         stopKeepalive()
         isStreaming = false
     }
@@ -160,7 +182,8 @@ final class StreamController: ObservableObject {
     // MARK: - 応答の処理
 
     /// 種別723の応答ペイロードを受け取る。StreamReceiver が振り分ける。
-    func handleResponse(payload: Data) {
+    /// now は自動再開の回数を数えるための時刻（検証で差し替える）。
+    func handleResponse(payload: Data, now: Date = Date()) {
         guard let flag = DongleProtocol.captureControlFlag(from: payload) else { return }
         lastStatusFlag = flag
         if flag != 0 {
@@ -170,12 +193,32 @@ final class StreamController: ObservableObject {
             isStreaming = false
             if wantsStreaming && !retuneRestartPending {
                 // 自分から停止を送っていないのに本体が止まっている。
-                // 本体側の自動停止とみなし、合図の送信も止める。
-                // 開始し直すときは使う人が押し直す。
+                // 自分から停止した場合は stopStreaming で開始の
+                // 意図が落ちているので、ここへ入るのは使う人が
+                // 停止を押していない場合だけになる。本体側の
+                // 自動停止（合図の途絶など）とみなし、開始手順を
+                // 送り直して再開する。合図は止めない（タイマーは
+                // 張ったままで、開始手順の中で武装し直される）。
+                // 受信側の追跡リセット（onStartRequested）は
+                // 呼ばない（接続は生きていて、枠の通し番号は
+                // 続いているため）。
                 // （周波数変更に伴う再開始の途中の停止応答は、
                 // retuneRestartPending が立っている間はここへ入らない）
-                wantsStreaming = false
-                stopKeepalive()
+                autoRestartTimes = autoRestartTimes.filter {
+                    now.timeIntervalSince($0) < Self.autoRestartWindow
+                }
+                if autoRestartTimes.count >= Self.autoRestartLimit {
+                    // 窓の中で上限まで再開しても止まり続ける。
+                    // 暴走とみなして諦め、従来どおり停止状態に
+                    // して、通知で知らせる。
+                    wantsStreaming = false
+                    autoRestartTimes.removeAll()
+                    stopKeepalive()
+                    onAutoRestartGaveUp?()
+                } else {
+                    autoRestartTimes.append(now)
+                    beginCapture()
+                }
             }
         }
     }
