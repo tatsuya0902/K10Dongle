@@ -1029,6 +1029,15 @@ final class ReceiverState: ObservableObject {
         static let categories = ["録音", "接続", "方式データ", "確認"]
     }
 
+    /// アプリのバージョン（バンドルの Info.plist から実行時に
+    /// 読む。ビルドのたびに CI が CFBundleShortVersionString へ
+    /// 実行番号の版を書き込むので、画面に出る値は入れた IPA の
+    /// 版と一致する）
+    static var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
+            as? String ?? "不明"
+    }
+
     private var setCategoryIndex = 0
     /// ReceiverView が渡す現在状態（項目の詳細表示に使う）
     @Published var settingsContext = PanelSettingsContext()
@@ -1131,6 +1140,9 @@ final class ReceiverState: ObservableObject {
                              action: .none),
                 SettingsItem(title: "録音データ",
                              detail: "\(context.recordingsCount) 件",
+                             action: .none),
+                SettingsItem(title: "バージョン",
+                             detail: Self.appVersion,
                              action: .none),
             ]
         }
