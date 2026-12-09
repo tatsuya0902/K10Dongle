@@ -24,6 +24,9 @@ struct ContentView: View {
                     streamReceiver.receive(data)
                 }
                 streamReceiver.recorder = recorder
+                // BLE の診断記録（送信側は BLEManager が直接
+                // 残し、受信側はここでつないだ記録先へ残す）。
+                streamReceiver.logStore = BLELog.shared
                 streamReceiver.rssiProvider = { bleManager.lastRSSI }
                 streamReceiver.onControlResponse = { payload in
                     streamController.handleResponse(payload: payload)

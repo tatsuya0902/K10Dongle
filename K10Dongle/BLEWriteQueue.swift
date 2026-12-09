@@ -86,6 +86,12 @@ final class BLEControlWriteQueue {
     var pending: [Data] { items.map(\.frame) }
     /// 送信済みで応答待ちのフレームがあるかどうか。
     var inFlight: Bool { inFlightItem != nil }
+    /// 応答待ちのフレームそのもの（診断記録用。書き込みの
+    /// 結果がどの枠へのものかを記録に残すために使う）。
+    var inFlightFrame: Data? { inFlightItem?.frame }
+    /// 応答待ちのフレームの、これまでの送信試行回数
+    /// （診断記録用）。
+    var inFlightAttempts: Int { inFlightItem?.attempts ?? 0 }
 
     /// 送信待ち＋応答待ちの合計件数。
     var count: Int { items.count + (inFlightItem != nil ? 1 : 0) }

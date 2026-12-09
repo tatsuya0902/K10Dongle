@@ -37,6 +37,8 @@ struct ReceiverView: View {
     @EnvironmentObject private var streamReceiver: StreamReceiver
     @ObservedObject var recorder: SessionRecorder
     @State private var showingRecordings = false
+    /// BLE の診断記録の書き出し（共有シート）の表示中かどうか
+    @State private var showingBLELogShare = false
     /// ファイル取り込みの対象。ピッカーは1つだけ置き、対象は
     /// この状態で振り分ける。
     private enum ImportTarget {
@@ -88,6 +90,10 @@ struct ReceiverView: View {
         }
         .sheet(isPresented: $showingRecordings) {
             SessionListView(recorder: recorder)
+        }
+        .sheet(isPresented: $showingBLELogShare) {
+            ActivityViewController(
+                items: [BLELog.shared.fileURL as Any])
         }
         .onReceive(tickTimer) { now in
             receiverState.tick(now: now)
@@ -212,6 +218,11 @@ struct ReceiverView: View {
         case .releaseDongleMode:
             streamController.releaseDongleMode()
             receiverState.setNotice("ドングル解除を送りました")
+        case .exportBLELog:
+            // 書き出す前に、流しの枠の集計でまだ行になって
+            // いない分を出しておく。
+            BLELog.shared.flushStreamSummary()
+            showingBLELogShare = true
         }
         updateSettingsContext()
     }

@@ -280,6 +280,8 @@ enum PanelAction: Equatable {
     case toggleStreaming
     case toggleManualRecording
     case releaseDongleMode
+    /// BLE の診断記録（ble-log.jsonl）を共有シートで書き出す
+    case exportBLELog
 }
 
 /// セットモードの表示に要る、アプリ側の現在状態。
@@ -1213,6 +1215,9 @@ final class ReceiverState: ObservableObject {
                 SettingsItem(title: "バージョン",
                              detail: Self.appVersion,
                              action: .none),
+                SettingsItem(title: "BLEログ",
+                             detail: "書き出し",
+                             action: .panel(.exportBLELog)),
             ]
         }
     }
@@ -1251,9 +1256,10 @@ final class ReceiverState: ObservableObject {
             openScreen(.importFileList)
         case .panel(let action):
             pendingAction = action
-            if action == .importPack || action == .importFont {
-                // ファイル選択はシートで開くので、セットモードは
-                // 抜けてから実行させる。
+            if action == .importPack || action == .importFont
+                || action == .exportBLELog {
+                // ファイル選択や共有シートで開くので、セット
+                // モードは抜けてから実行させる。
                 openScreen(.receive)
             }
         }

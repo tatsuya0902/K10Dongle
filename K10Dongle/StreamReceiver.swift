@@ -61,6 +61,11 @@ final class StreamReceiver: ObservableObject {
 
     /// 保存先。ContentView が SessionRecorder をつなぐ。
     weak var recorder: SessionRecorder?
+    /// BLE の診断記録の残し先。ContentView が BLELog.shared を
+    /// つなぐ。受信した枠を、種別と CRC の判定結果つきで残す
+    /// （流しの種別728は集計だけ）。つながっていないとき
+    /// （検証ハーネスなど）は何も残さない。
+    var logStore: BLELogStore?
     /// チャンク受信時点の RSSI を返す先。ContentView が BLEManager へつなぐ。
     var rssiProvider: (() -> Int?)?
     /// 種別723の応答の渡し先。ContentView が StreamController へつなぐ。
@@ -196,6 +201,25 @@ final class StreamReceiver: ObservableObject {
         for frame in deframer.feed(data) {
             // まず種別で振り分ける。CRC の数え方と記録先は種別ごとに決まる。
             let type = DongleProtocol.payloadType(frame.payload)
+            // 診断記録（BLE ログ）へも残す。制御系は全件、
+            // 流しの種別728は集計だけ（落とした数の累計は、
+            // 解釈できた枠から取る）。
+            if let logStore {
+                let crcLabel = !frame.crcValid ? "ng"
+                    : (frame.crcFieldWasFFFF ? "ffff" : "ok")
+                if type == DongleProtocol.streamType {
+                    let dropped = frame.crcValid
+                        ? DongleProtocol.parseStreamFrame(
+                            payload: frame.payload)?.droppedTotal
+                        : nil
+                    logStore.noteStreamFrame(
+                        crcValid: frame.crcValid, droppedTotal: dropped)
+                } else {
+                    logStore.recordReceived(
+                        type: type, payloadLength: frame.payload.count,
+                        crc: crcLabel)
+                }
+            }
             if !frame.crcValid {
                 switch type {
                 case DongleProtocol.captureControlType:

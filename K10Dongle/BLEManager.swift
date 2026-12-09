@@ -163,6 +163,8 @@ final class BLEManager: NSObject, ObservableObject {
                 peripheral = saved
                 connectingSavedDevice = true
                 connectionState = .connecting
+                BLELog.shared.recordConnection(
+                    stage: "connecting", detail: "savedDevice")
                 central.connect(saved, options: nil)
             } else {
                 beginSelectionScan()
@@ -212,6 +214,8 @@ final class BLEManager: NSObject, ObservableObject {
         peripheral = target
         verifyingCandidate = true
         connectionState = .connecting
+        BLELog.shared.recordConnection(
+            stage: "connecting", detail: "selected")
         central.connect(target, options: nil)
     }
 
@@ -257,6 +261,8 @@ final class BLEManager: NSObject, ObservableObject {
         guard peripheral != nil, let writeCharacteristic else {
             writeErrorCount += 1
             lastWriteError = "未接続のため制御フレームを送れなかった"
+            BLELog.shared.recordWriteResult(
+                ok: false, error: lastWriteError, frame: data)
             return
         }
         switch BLEControlWriteSelection.kind(
@@ -271,6 +277,8 @@ final class BLEManager: NSObject, ObservableObject {
         case nil:
             writeErrorCount += 1
             lastWriteError = "書き込みに対応していない特性への送信"
+            BLELog.shared.recordWriteResult(
+                ok: false, error: lastWriteError, frame: data)
         }
     }
 
@@ -284,6 +292,8 @@ final class BLEManager: NSObject, ObservableObject {
         guard let next = controlQueue.beginNext() else { return }
         peripheral.writeValue(next, for: writeCharacteristic,
                               type: .withResponse)
+        BLELog.shared.recordSent(
+            frame: next, writeKind: .withResponse, route: .control)
         controlWriteTimer?.invalidate()
         controlWriteTimer = Timer.scheduledTimer(
             withTimeInterval: Self.controlWriteTimeout, repeats: false
@@ -292,7 +302,12 @@ final class BLEManager: NSObject, ObservableObject {
             // 制限時間内に完了が戻らなかった。失敗として
             // 扱い、専用キューの送り直し（上限あり）へ進めて
             // 次を出す。
-            self.controlQueue.failInFlight()
+            let frame = self.controlQueue.inFlightFrame
+            let attempts = self.controlQueue.inFlightAttempts + 1
+            let willRetry = self.controlQueue.failInFlight()
+            BLELog.shared.recordControlRetry(
+                frame: frame, attempts: attempts,
+                gaveUp: !willRetry, reason: "timeout")
             self.pumpControlQueue()
         }
     }
@@ -315,14 +330,21 @@ final class BLEManager: NSObject, ObservableObject {
                 .contains(.writeWithoutResponse),
             write: writeCharacteristic.properties.contains(.write)) {
         case .withoutResponse:
-            droppedWriteCount += writeQueue.enqueue(data)
+            let dropped = writeQueue.enqueue(data)
+            droppedWriteCount += dropped
+            BLELog.shared.recordDroppedWrites(count: dropped)
             flushWriteQueue()
         case .withResponse:
             peripheral.writeValue(data, for: writeCharacteristic,
                                   type: .withResponse)
+            BLELog.shared.recordSent(
+                frame: data, writeKind: .withResponse,
+                route: BLELog.route(forFrame: data))
         case nil:
             writeErrorCount += 1
             lastWriteError = "書き込みに対応していない特性への送信"
+            BLELog.shared.recordWriteResult(
+                ok: false, error: lastWriteError, frame: data)
         }
     }
 
@@ -334,6 +356,9 @@ final class BLEManager: NSObject, ObservableObject {
               let next = writeQueue.dequeue() {
             peripheral.writeValue(next, for: writeCharacteristic,
                                   type: .withoutResponse)
+            BLELog.shared.recordSent(
+                frame: next, writeKind: .withoutResponse,
+                route: BLELog.route(forFrame: next))
         }
     }
 
@@ -354,6 +379,7 @@ final class BLEManager: NSObject, ObservableObject {
         discoveredPeripherals = [:]
         selectionActive = true
         connectionState = .scanning
+        BLELog.shared.recordConnection(stage: "scanStart")
         central.scanForPeripherals(withServices: nil, options: nil)
     }
 
@@ -454,12 +480,15 @@ extension BLEManager: CBCentralManagerDelegate {
                 id: peripheral.identifier,
                 name: name,
                 rssi: RSSI.intValue))
+            BLELog.shared.recordConnection(
+                stage: "discovered", detail: name)
         }
         lastRSSI = RSSI.intValue
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         connectionState = .connected
+        BLELog.shared.recordConnection(stage: "connected")
         peripheral.delegate = self
         peripheral.discoverServices([Self.serviceUUID])
         beginRSSIPolling()
@@ -468,6 +497,8 @@ extension BLEManager: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager,
                         didFailToConnect peripheral: CBPeripheral,
                         error: Error?) {
+        BLELog.shared.recordConnection(
+            stage: "connectFailed", error: error?.localizedDescription)
         restoringConnection = false
         if connectingSavedDevice {
             // 保存済みの端末へつながらなかったら、選択式
@@ -489,6 +520,8 @@ extension BLEManager: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager,
                         didDisconnectPeripheral peripheral: CBPeripheral,
                         error: Error?) {
+        BLELog.shared.recordConnection(
+            stage: "disconnected", error: error?.localizedDescription)
         if rejectingCandidate {
             // 候補の棄却。未接続には戻さず、スキャン中を
             // 維持したまま一覧へ戻る。
@@ -609,6 +642,7 @@ extension BLEManager: CBPeripheralDelegate {
         if characteristic.uuid == Self.notifyCharacteristicUUID, characteristic.isNotifying {
             connectionState = .subscribed
             setWasConnected(true)
+            BLELog.shared.recordConnection(stage: "subscribed")
         }
     }
 
@@ -653,11 +687,23 @@ extension BLEManager: CBPeripheralDelegate {
         // 形を避ける）。
         controlWriteTimer?.invalidate()
         controlWriteTimer = nil
+        // 診断記録用に、完了が戻る前の応答待ちフレームを
+        // 押さえておく（結果がどの枠へのものかを残すため）。
+        let frame = controlQueue.inFlightFrame
         if let error {
             writeErrorCount += 1
             lastWriteError = error.localizedDescription
-            controlQueue.failInFlight()
+            BLELog.shared.recordWriteResult(
+                ok: false, error: error.localizedDescription, frame: frame)
+            let attempts = controlQueue.inFlightAttempts + 1
+            let willRetry = controlQueue.failInFlight()
+            if frame != nil {
+                BLELog.shared.recordControlRetry(
+                    frame: frame, attempts: attempts,
+                    gaveUp: !willRetry, reason: "writeError")
+            }
         } else {
+            BLELog.shared.recordWriteResult(ok: true, error: nil, frame: frame)
             controlQueue.completeInFlight()
         }
         pumpControlQueue()
