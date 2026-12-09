@@ -61,7 +61,7 @@ final class StreamReceiver: ObservableObject {
 
     /// 保存先。ContentView が SessionRecorder をつなぐ。
     weak var recorder: SessionRecorder?
-    /// BLE の診断記録の残し先。ContentView が BLELog.shared を
+    /// BLE の診断記録の残し先。ContentView が BLELogStore.shared を
     /// つなぐ。受信した枠を、種別と CRC の判定結果つきで残す
     /// （流しの種別728は集計だけ）。つながっていないとき
     /// （検証ハーネスなど）は何も残さない。

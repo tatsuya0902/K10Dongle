@@ -93,7 +93,7 @@ struct ReceiverView: View {
         }
         .sheet(isPresented: $showingBLELogShare) {
             ActivityViewController(
-                items: [BLELog.shared.fileURL as Any])
+                items: [BLELogStore.shared.fileURL as Any])
         }
         .onReceive(tickTimer) { now in
             receiverState.tick(now: now)
@@ -221,7 +221,7 @@ struct ReceiverView: View {
         case .exportBLELog:
             // 書き出す前に、流しの枠の集計でまだ行になって
             // いない分を出しておく。
-            BLELog.shared.flushStreamSummary()
+            BLELogStore.shared.flushStreamSummary()
             showingBLELogShare = true
         }
         updateSettingsContext()
