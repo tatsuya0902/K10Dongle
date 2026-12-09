@@ -9,6 +9,8 @@ import Foundation
 /// - 種別723の返事は状態の応答として StreamController へ渡し、
 ///   セッション保存へも残す（control_frames.jsonl）。流しの欠け集計や
 ///   CRC 不一致の数には混ぜない
+/// - 種別701はハンドシェイクへの返事として StreamController へ
+///   渡し、記録にも残す。723の応答処理には混ぜない
 /// - 種別 728 は欠けの集計をし、セッション保存へ
 ///   （stream_frames.jsonl と frames.jsonl）書き出す。CRC 不一致で
 ///   捨てるのはこの種別の枠だけを数える
@@ -61,6 +63,9 @@ final class StreamReceiver: ObservableObject {
     var rssiProvider: (() -> Int?)?
     /// 種別723の応答の渡し先。ContentView が StreamController へつなぐ。
     var onControlResponse: ((Data) -> Void)?
+    /// 種別701（ハンドシェイクへの返事）の渡し先。ContentView が
+    /// StreamController へつなぐ。723の応答処理とは分けてある。
+    var onHandshakeResponse: (() -> Void)?
     /// 受信のたびの通知先。ContentView が StreamController の
     /// 受信駆動の合図（noteReceivedActivity）へつなぐ。
     var onReceiveActivity: (() -> Void)?
@@ -235,6 +240,19 @@ final class StreamReceiver: ObservableObject {
                                       rssi: rssi, at: now)
                     changed = true
                 }
+            case DongleProtocol.handshakeResponseType:
+                // ハンドシェイク（種別700）への返事。StreamController
+                // の開始待ちを進める。記録にも残す。
+                onHandshakeResponse?()
+                let item = BufferedItem(
+                    kind: .controlFrame(
+                        type: DongleProtocol.handshakeResponseType, flag: nil,
+                        crc: frame.crcFieldWasFFFF ? "ffff" : "ok",
+                        payloadLength: frame.payload.count, rssi: rssi),
+                    at: now, countersBefore: nil)
+                appendToBuffer(item)
+                writeItem(item)
+                changed = true
             case DongleProtocol.captureControlType:
                 // 状態の応答。StreamController がフラグ（+4 の u32）で
                 // 取り込み状態を判定する。記録にもフラグごと残す。

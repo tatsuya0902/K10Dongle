@@ -27,6 +27,9 @@ struct ContentView: View {
                 streamReceiver.onControlResponse = { payload in
                     streamController.handleResponse(payload: payload)
                 }
+                streamReceiver.onHandshakeResponse = {
+                    streamController.handleHandshakeResponse()
+                }
                 streamReceiver.onReceiveActivity = {
                     streamController.noteReceivedActivity()
                 }

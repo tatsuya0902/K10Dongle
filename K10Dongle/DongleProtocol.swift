@@ -17,6 +17,13 @@ enum DongleProtocol {
     /// 種別728（0x2D8）: 本体から流れ続けるシンボル列の枠。
     /// 726（0x2D6）はフラッシュ読み取りの返事に使われている別の種別。
     static let streamType: UInt16 = 728
+    /// 種別700: 接続開始時のハンドシェイク。本体側の実測記録
+    /// （BLE-DIRECT-RELEASE-TEST-RESULT.md）で、Linux から
+    /// 動作6が効いた回は接続→購読→種別700→種別723送信の
+    /// 順だった。アプリも接続のたびに、開始手順の前に1回送る。
+    static let handshakeType: UInt16 = 700
+    /// 種別701: ハンドシェイクへの返事。
+    static let handshakeResponseType: UInt16 = 701
 
     /// ペイロード先頭の種別（u16le）。2バイト未満なら nil。
     /// 受信した枠の振り分けに使う。
@@ -55,6 +62,28 @@ enum DongleProtocol {
         frame.append(UInt8((crc >> 8) & 0xFF))
         frame.append(contentsOf: [0xDC, 0xBA])
         return frame
+    }
+
+    // MARK: - 種別700（ハンドシェイク）
+
+    /// ハンドシェイクのセッション番号。実測記録の値のまま
+    /// （0x4B313050 を LE で置くと 50 30 31 4b になる）。
+    static let handshakeSession: UInt32 = 0x4B313050
+
+    /// 種別700の要求ペイロード（28バイト）。並びは実測記録
+    /// のとおり：種別700＋サイズ4＋セッション番号 u32le＋
+    /// UTC の Unix 時刻 u32le＋位置16バイト（全部0）。
+    /// サイズ欄は、この種別では後ろに続く全体の長さでは
+    /// なく4で固定（実測記録の並びをそのまま使う）。
+    /// 時刻は検証で差し替えられるよう引数で受ける。
+    static func handshakePayload(now: Date) -> Data {
+        var payload = Data()
+        payload.appendLE(handshakeType)
+        payload.appendLE(UInt16(4))
+        payload.appendLE(handshakeSession)
+        payload.appendLE(UInt32(now.timeIntervalSince1970))
+        payload.append(Data(count: 16))
+        return payload
     }
 
     // MARK: - 種別723（取り込み制御）

@@ -40,6 +40,19 @@ import Foundation
 ///   みなして諦め、従来どおり停止状態にして通知で知らせる
 /// - 接続が切れたら合図を止める。再接続したら、本人が開始したままの
 ///   意図が残っていれば、開始から流し直す
+/// - 購読が成立したら、開始手順の前に種別700のハンドシェイクを
+///   1回送り、種別701の返事を待つ（最大で制限時間まで）。
+///   返事が組み立てられないまま制限時間が過ぎても開始は止めない
+///   （本体側の実測では、701 が途中で止まった回でも後続の制御は
+///   効いた。700 を送ること自体が要点の可能性があるため、待ちは
+///   開始の必須条件にしない）。接続のたびに同じ手順を繰り返す
+/// - 重要な制御のうち冪等な2つ（動作6＝ドングル解除と
+///   動作7＝周波数切り替え）は、初回送信に加えて間隔をあけた
+///   再送を2回まで行う（ControlRetrier が予定を管理する）。
+///   応答なし書き込みはモジュールが忙しいときに黙って捨て
+///   られることがあり、BLE では種別723の返事も戻らないため、
+///   効いたかどうかをアプリからは知る手段がないための安全策。
+///   開始（動作1）は手順の一部なので繰り返さない
 final class StreamController: ObservableObject {
     /// 動作5で送る本番設定。送信間隔は10ms単位で 4（= 40ms）。
     static let settingsIntervalTicks: UInt16 = 4
@@ -96,6 +109,22 @@ final class StreamController: ObservableObject {
     /// ContentView が通知へつなぐ。
     var onAutoRestartGaveUp: (() -> Void)?
 
+    /// ハンドシェイクの返事（種別701）を待つ制限時間（秒）。
+    /// 実測では返事が途中で止まって枠にならないこともあった
+    /// ため、待ちはこの時間で打ち切って開始へ進む。
+    static let handshakeTimeout: TimeInterval = 2.5
+    /// ハンドシェイクの返事待ちかどうか。購読の成立から、
+    /// 返事が届くか制限時間が過ぎるまでの間だけ立つ。
+    @Published private(set) var handshakePending = false
+    private var handshakeTimer: Timer?
+    /// ハンドシェイクの世代。接続のたびに進め、古い接続の
+    /// 待ちのタイマーが新しい接続の開始を早めないようにする。
+    private var handshakeGeneration = 0
+
+    /// 重要な制御（動作6・動作7）の再送予定。
+    private let retrier = ControlRetrier()
+    private var retryTimer: Timer?
+
     // MARK: - 操作
 
     func startStreaming() {
@@ -107,6 +136,9 @@ final class StreamController: ObservableObject {
     }
 
     func stopStreaming() {
+        // ハンドシェイクの返事待ちの間に止められたら、待ちの
+        // 後に開始手順が進んでしまわないよう待ちを取り消す。
+        cancelHandshake()
         wantsStreaming = false
         retuneRestartPending = false
         autoRestartTimes.removeAll()
@@ -155,28 +187,82 @@ final class StreamController: ObservableObject {
     /// 種別723の動作6を送る。BLE（ポート2）からのときだけ有効で、
     /// 解除すると本体は通常どおり音を出すようになる。
     /// セッション画面の管理操作から呼ばれる。
+    /// 解除は冪等なので、初回に加えて再送も行う（ControlRetrier）。
     func releaseDongleMode() {
-        sendAction(6)
+        sendWithRetries(
+            payload: DongleProtocol.captureControlPayload(action: 6),
+            slot: .release)
     }
 
     // MARK: - 接続の変化
 
     /// 購読が成立した（接続した、または再接続した）ときに呼ばれる。
     /// 接続したら自動で流しを始める（受信機の電源を入れる相当）。
-    /// 手動で止める操作はセットモードの接続設定に置く。止めた後に
-    /// 切断・再接続した場合は、電源を入れ直した扱いでまた始める。
+    /// ただし開始手順の前に、種別700のハンドシェイクを挟む
+    /// （beginHandshake）。手動で止める操作はセットモードの
+    /// 接続設定に置く。止めた後に切断・再接続した場合は、
+    /// 電源を入れ直した扱いでまた始める。
     func handleSubscribed() {
         isConnected = true
-        startStreaming()
+        beginHandshake()
     }
 
     /// 切断されたときに呼ばれる。合図は止めるが、開始の意図は残す。
+    /// ハンドシェイクの返事待ちと、重要な制御の再送予定も
+    /// ここで取り消す（切断後に送り直さないため）。
     func handleDisconnected() {
         isConnected = false
+        cancelHandshake()
+        cancelRetries()
         retuneRestartPending = false
         autoRestartTimes.removeAll()
         stopKeepalive()
         isStreaming = false
+    }
+
+    // MARK: - ハンドシェイク
+
+    /// 購読の成立直後のハンドシェイク。種別700を1回送り、
+    /// 種別701の返事を待ってから開始手順へ進む。返事が
+    /// 組み立てられないまま制限時間が過ぎても開始は止めない
+    /// （700 を送ること自体が要点の可能性があるため）。
+    private func beginHandshake() {
+        handshakeGeneration += 1
+        let generation = handshakeGeneration
+        handshakePending = true
+        sendPayload?(DongleProtocol.handshakePayload(now: Date()))
+        handshakeTimer?.invalidate()
+        handshakeTimer = Timer.scheduledTimer(
+            withTimeInterval: Self.handshakeTimeout, repeats: false
+        ) { [weak self] _ in
+            self?.finishHandshake(generation: generation)
+        }
+    }
+
+    /// 種別701の返事が組み立てられたときに StreamReceiver から
+    /// 呼ばれる。返事待ちの間なら、制限時間を待たずに開始
+    /// 手順へ進む。待ちでないとき（開始済み・切断後）は何もしない。
+    func handleHandshakeResponse() {
+        finishHandshake(generation: handshakeGeneration)
+    }
+
+    /// ハンドシェイクの待ちを終えて開始手順へ進む。世代が
+    /// 合わない呼び出し（古い接続のタイマー）は無視する。
+    private func finishHandshake(generation: Int) {
+        guard handshakePending, generation == handshakeGeneration else { return }
+        handshakePending = false
+        handshakeTimer?.invalidate()
+        handshakeTimer = nil
+        startStreaming()
+    }
+
+    /// ハンドシェイクの待ちを取り消す（開始へは進まない）。
+    /// 切断と手動停止で使う。
+    private func cancelHandshake() {
+        handshakeGeneration += 1
+        handshakePending = false
+        handshakeTimer?.invalidate()
+        handshakeTimer = nil
     }
 
     // MARK: - 応答の処理
@@ -248,14 +334,58 @@ final class StreamController: ObservableObject {
             modeArgument: streamMode.deviceArgument))
     }
 
-    /// 動作7（周波数切り替え）を送る。
+    /// 動作7（周波数切り替え）を送る。同調の手順（流し中は
+    /// 停止→動作7→開始し直し）の形は変えず、動作7の枠その
+    /// ものにだけ再送を足す（同じ周波数への切り替えは冪等）。
     private func sendTune(_ frequencyHz: Double) {
-        sendPayload?(DongleProtocol.captureTunePayload(
-            frequencyHz: frequencyHz))
+        sendWithRetries(
+            payload: DongleProtocol.captureTunePayload(
+                frequencyHz: frequencyHz),
+            slot: .tune)
     }
 
     private func sendAction(_ action: UInt8) {
         sendPayload?(DongleProtocol.captureControlPayload(action: action))
+    }
+
+    // MARK: - 重要な制御の再送
+
+    /// 重要な制御フレームを送り、再送予定も登録する。
+    /// 初回はその場で送る。再送は ControlRetrier の間隔で、
+    /// タイマーが期限の来た分を送る。
+    private func sendWithRetries(payload: Data, slot: ControlRetrier.Slot) {
+        sendPayload?(payload)
+        retrier.register(slot: slot, payload: payload, now: Date())
+        armRetryTimer()
+    }
+
+    /// 次の再送予定に合わせてタイマーを張り直す。
+    /// 予定が無ければタイマーは止めたままにする。
+    private func armRetryTimer() {
+        retryTimer?.invalidate()
+        retryTimer = nil
+        guard let fireAt = retrier.nextFireDate else { return }
+        retryTimer = Timer.scheduledTimer(
+            withTimeInterval: max(0, fireAt.timeIntervalSinceNow),
+            repeats: false
+        ) { [weak self] _ in
+            self?.fireDueRetries()
+        }
+    }
+
+    /// 期限が来た再送を送り、次のタイマーを張り直す。
+    private func fireDueRetries() {
+        for payload in retrier.takeDue(now: Date()) {
+            sendPayload?(payload)
+        }
+        armRetryTimer()
+    }
+
+    /// 再送予定を全部取り消す。切断時に使う。
+    private func cancelRetries() {
+        retrier.cancelAll()
+        retryTimer?.invalidate()
+        retryTimer = nil
     }
 
     private func startKeepalive() {
