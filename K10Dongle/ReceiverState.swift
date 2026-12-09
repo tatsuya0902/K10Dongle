@@ -442,11 +442,13 @@ final class ReceiverState: ObservableObject {
     var onStreamModeRequested: ((StreamMode) -> Void)?
     /// 周波数が確定・変更されたときの依頼先。ContentView が
     /// 本体への反映（StreamController の動作7）へつなぐ。
-    /// 対象は手打ちの確定、メモリー呼び出し、受信画面での
-    /// ダイヤルのステップ送り。メモリーフォームの編集中の
-    /// 周波数は、登録が確定するまで本体へは送らない。
+    /// 対象は手打ちの確定（FM ラジオ帯を除く）、メモリー
+    /// 呼び出し、受信画面でのダイヤルのステップ送り。
+    /// メモリーフォームの編集中の周波数は、登録が確定する
+    /// まで本体へは送らない。
     var onFrequencyChangeRequested: ((Double) -> Void)?
-    /// アナログのチャンネル（特小）を呼び出したときの依頼先。
+    /// アナログのチャンネル（特小）を呼び出したときと、
+    /// 手打ちで FM ラジオ帯の周波数を確定したときの依頼先。
     /// デジタルの呼び出しとは別にしているのは、ドングルモード
     /// 中は本体から音が出ないため、アナログでは流しを止めて
     /// ドングルモードを解除してから同調する必要があるため。
@@ -555,6 +557,13 @@ final class ReceiverState: ObservableObject {
             || (760_000_000...1_160_000_000).contains(hz)
     }
 
+    /// FM ラジオ帯の内側かどうか（76.0000MHz より大きく
+    /// 108.0000MHz より小さい）。ちょうどの端（76.0000／
+    /// 108.0000）は本体側の表で VFO 扱いのため含めない。
+    static func isFMBand(_ hz: Double) -> Bool {
+        hz > 76_000_000 && hz < 108_000_000
+    }
+
     private func confirmEntry() {
         let value = entryValueHz
         guard Self.isReceivable(value) else {
@@ -566,7 +575,15 @@ final class ReceiverState: ObservableObject {
         case .vfo:
             operatingMode = .vfo
             vfoFrequencyHz = value
-            onFrequencyChangeRequested?(value)
+            if Self.isFMBand(value) {
+                // FM ラジオ帯は、手打ちでも FM のメモリー呼び出しと
+                // 同じアナログの経路（流し停止→ドングル解除→同調）
+                // へ回す。通常の同調経路では、本体がラジオモードへ
+                // 入ったあともアプリが流しを再開しようとして合わない。
+                onAnalogChannelRequested?(value)
+            } else {
+                onFrequencyChangeRequested?(value)
+            }
         case .memoryForm:
             memoryForm?.frequencyHz = value
         }
