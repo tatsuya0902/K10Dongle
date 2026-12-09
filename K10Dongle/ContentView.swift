@@ -63,6 +63,15 @@ struct ContentView: View {
                 receiverState.onFrequencyChangeRequested = { frequencyHz in
                     streamController.applyFrequency(frequencyHz)
                 }
+                // アナログのチャンネル（特小）の呼び出し。
+                // ドングルモード中は本体から音が出ないため、
+                // 流しを止め、ドングルモードを解除（動作6）して
+                // から動作7で同調し、本体から音が出る形にする。
+                receiverState.onAnalogChannelRequested = { frequencyHz in
+                    streamController.stopStreaming()
+                    streamController.releaseDongleMode()
+                    streamController.applyFrequency(frequencyHz)
+                }
                 streamReceiver.triggerRequiredHits =
                     Self.requiredHits(forSqlLevel: receiverState.sqlLevel)
                 updateTriggerArming()

@@ -13,6 +13,108 @@ struct MemoryChannel: Codable, Equatable {
     var name: String
 }
 
+/// メモリーのグループ（分類）。デジ簡・特小・消防はアプリに
+/// あらかじめ入っているプリセットのグループで、ユーザーは
+/// 利用者が登録したチャンネル（従来のメモリー）のグループ。
+enum MemoryGroup: String, CaseIterable {
+    case digisimple
+    case tokusho
+    case fire
+    case user
+
+    /// グループ選択の画面と、チャンネル一覧の題に出す名前
+    var title: String {
+        switch self {
+        case .digisimple: return "デジ簡"
+        case .tokusho: return "特小"
+        case .fire: return "消防"
+        case .user: return "ユーザー"
+        }
+    }
+
+    /// プリセットのグループかどうか（ユーザーは利用者登録分）
+    var isPreset: Bool { self != .user }
+}
+
+/// プリセットとユーザー登録分を共通に扱うためのチャンネル表現。
+struct MemoryEntry: Equatable {
+    var group: MemoryGroup
+    /// 表示用の番号。ユーザーグループはメモリー番号、
+    /// プリセットはグループ内の通し番号（1始まり）。
+    var number: Int
+    var frequencyHz: Double
+    /// 方式。nil はアナログ（方式なし）。
+    var mode: StreamMode?
+    var stepHz: Double
+    var name: String
+}
+
+/// プリセットのチャンネル表。周波数は公表されている割り当てで、
+/// 復号に要る値ではないため、アプリ側のデータとして持つ。
+/// デジ簡の復号には従来どおり方式データ（パック）が別途要る。
+enum MemoryPresets {
+    /// デジ簡（STD-T98 登録局）のチャンネルプラン。
+    /// 出典: ARIB STD-T98 第1分冊 Table 3-5（地上82＋上空15）。
+    /// 地上 1〜70 は 351.200000MHz から、71〜82 は
+    /// 351.031250MHz から、上空 1〜5 は 351.168750MHz から、
+    /// 6〜15 は 351.106250MHz から、それぞれ 6.25kHz 間隔。
+    /// 並びは規格の表どおり（地上のあとに上空）。
+    static let digisimple: [MemoryEntry] = {
+        var entries: [MemoryEntry] = []
+        for n in 1...82 {
+            let hz = n <= 70
+                ? 351_200_000.0 + Double(n - 1) * 6_250
+                : 351_031_250.0 + Double(n - 71) * 6_250
+            entries.append(MemoryEntry(
+                group: .digisimple, number: entries.count + 1,
+                frequencyHz: hz, mode: .t98, stepHz: 6_250,
+                name: "デジ簡 \(n)"))
+        }
+        for n in 1...15 {
+            let hz = n <= 5
+                ? 351_168_750.0 + Double(n - 1) * 6_250
+                : 351_106_250.0 + Double(n - 6) * 6_250
+            entries.append(MemoryEntry(
+                group: .digisimple, number: entries.count + 1,
+                frequencyHz: hz, mode: .t98, stepHz: 6_250,
+                name: "デジ簡 上空\(n)"))
+        }
+        return entries
+    }()
+
+    /// 特小（特定小電力トランシーバー、422MHz帯）のチャンネル。
+    /// 出典: 特小チャンネル互換表（メーカー横断の統一番号）と
+    /// 各メーカーの製品仕様で照合した標準の割り当て。
+    /// 統一番号 1〜11 は 422.0500MHz から 12.5kHz 間隔、
+    /// 12〜20 は 422.2000MHz から 12.5kHz 間隔。
+    /// 422.1875MHz は制御チャンネルで音声チャンネルではない
+    /// ため含めない。アナログのため方式は無い。
+    static let tokusho: [MemoryEntry] = {
+        var entries: [MemoryEntry] = []
+        for n in 1...20 {
+            let hz = n <= 11
+                ? 422_050_000.0 + Double(n - 1) * 12_500
+                : 422_200_000.0 + Double(n - 12) * 12_500
+            entries.append(MemoryEntry(
+                group: .tokusho, number: n,
+                frequencyHz: hz, mode: nil, stepHz: 12_500,
+                name: "特小 \(n)"))
+        }
+        return entries
+    }()
+
+    /// プリセットのグループのチャンネル一覧。
+    /// ユーザーグループは利用者登録分が対象なので空を返す。
+    static func channels(for group: MemoryGroup) -> [MemoryEntry] {
+        switch group {
+        case .digisimple: return digisimple
+        case .tokusho: return tokusho
+        case .fire: return []
+        case .user: return []
+        }
+    }
+}
+
 /// クイックリコール1件（数字キー 1〜9 への受信状態の登録）。
 struct QuickRecall: Codable, Equatable {
     var frequencyHz: Double
@@ -72,6 +174,7 @@ final class ReceiverState: ObservableObject {
         case modeDetail
         case stepSelect
         case memoryKindSelect
+        case memoryChannelList
         case memoryForm
         case memoryFormNumber
         case memoryFormConfirm
@@ -92,6 +195,12 @@ final class ReceiverState: ObservableObject {
     @Published private(set) var vfoFrequencyHz: Double = 145_000_000
     /// メモリーモードで呼び出しているチャンネル番号
     @Published private(set) var currentChannelNumber: Int?
+    /// 呼び出し中のチャンネルが属するグループ
+    @Published private(set) var memoryGroup: MemoryGroup = .user
+    /// プリセットを呼び出し中のときの、グループ内での位置
+    @Published private(set) var currentPresetIndex: Int?
+    /// チャンネル一覧で表示中のグループ（グループ選択で決まる）
+    @Published private(set) var browsingGroup: MemoryGroup = .user
     /// VFO のステップ（Hz）
     @Published private(set) var stepHz: Double = 20_000
     /// メモリーモードで一時的に変えたステップ（チャンネル変更で消える）
@@ -112,34 +221,58 @@ final class ReceiverState: ObservableObject {
         didSet { saveSettings() }
     }
 
+    /// 呼び出し中のチャンネル（全グループ共通の表現）。
+    /// メモリーモードでないときは nil。
+    var currentEntry: MemoryEntry? {
+        guard operatingMode == .memory else { return nil }
+        let list = entries(for: memoryGroup)
+        switch memoryGroup {
+        case .user:
+            guard let number = currentChannelNumber else { return nil }
+            return list.first { $0.number == number }
+        default:
+            guard let index = currentPresetIndex,
+                  list.indices.contains(index) else { return nil }
+            return list[index]
+        }
+    }
+
+    /// グループのチャンネル一覧。ユーザーグループは登録済みの
+    /// メモリーを共通の表現へ写したもの。
+    func entries(for group: MemoryGroup) -> [MemoryEntry] {
+        if group == .user {
+            return memories.map { channel in
+                MemoryEntry(
+                    group: .user, number: channel.number,
+                    frequencyHz: channel.frequencyHz,
+                    mode: StreamMode(rawValue: channel.modeRaw),
+                    stepHz: channel.stepHz, name: channel.name)
+            }
+        }
+        return MemoryPresets.channels(for: group)
+    }
+
     /// 現在の有効な周波数（Hz）。メモリーモードでは呼び出し中の
     /// チャンネルの周波数、VFO モードでは VFO の周波数。
     var frequencyHz: Double {
-        if operatingMode == .memory,
-           let number = currentChannelNumber,
-           let channel = channel(number: number) {
-            return channel.frequencyHz
+        if let entry = currentEntry {
+            return entry.frequencyHz
         }
         return vfoFrequencyHz
     }
 
     /// 現在の有効なステップ（Hz）。
     var effectiveStepHz: Double {
-        if operatingMode == .memory,
-           let number = currentChannelNumber,
-           let channel = channel(number: number) {
-            return memoryStepOverride ?? channel.stepHz
+        if let entry = currentEntry {
+            return memoryStepOverride ?? entry.stepHz
         }
         return stepHz
     }
 
     /// 呼び出し中のチャンネルのネーム（無ければ nil）
     var currentMemoryName: String? {
-        guard operatingMode == .memory,
-              let number = currentChannelNumber,
-              let channel = channel(number: number),
-              !channel.name.isEmpty else { return nil }
-        return channel.name
+        guard let entry = currentEntry, !entry.name.isEmpty else { return nil }
+        return entry.name
     }
 
     // MARK: - 方式（モード）の写し
@@ -163,6 +296,13 @@ final class ReceiverState: ObservableObject {
     /// ダイヤルのステップ送り。メモリーフォームの編集中の
     /// 周波数は、登録が確定するまで本体へは送らない。
     var onFrequencyChangeRequested: ((Double) -> Void)?
+    /// アナログのチャンネル（特小）を呼び出したときの依頼先。
+    /// デジタルの呼び出しとは別にしているのは、ドングルモード
+    /// 中は本体から音が出ないため、アナログでは流しを止めて
+    /// ドングルモードを解除してから同調する必要があるため。
+    /// 実行順（流し停止→ドングル解除→動作7で同調）は
+    /// ContentView が担う。
+    var onAnalogChannelRequested: ((Double) -> Void)?
 
     /// LCD の MODE 表示に出す名前。
     var modeDisplayName: String {
@@ -331,12 +471,56 @@ final class ReceiverState: ObservableObject {
     private func recallChannel(_ number: Int) {
         guard let channel = channel(number: number) else { return }
         operatingMode = .memory
+        memoryGroup = .user
         currentChannelNumber = number
+        currentPresetIndex = nil
         memoryStepOverride = nil
         onFrequencyChangeRequested?(channel.frequencyHz)
         if let mode = StreamMode(rawValue: channel.modeRaw),
            mode != selectedMode {
             onStreamModeRequested?(mode)
+        }
+    }
+
+    /// プリセットのチャンネルを呼び出す。デジタルのグループは
+    /// 従来のメモリー呼び出しと同じく周波数と方式を反映する。
+    /// 特小（アナログ）は、ドングルモード中は本体から音が出ない
+    /// ため、専用の依頼（onAnalogChannelRequested）へ回す。
+    private func recallPreset(group: MemoryGroup, index: Int) {
+        let list = MemoryPresets.channels(for: group)
+        guard list.indices.contains(index) else { return }
+        let entry = list[index]
+        operatingMode = .memory
+        memoryGroup = group
+        currentChannelNumber = nil
+        currentPresetIndex = index
+        memoryStepOverride = nil
+        if group == .tokusho {
+            onAnalogChannelRequested?(entry.frequencyHz)
+        } else {
+            onFrequencyChangeRequested?(entry.frequencyHz)
+            if let mode = entry.mode, mode != selectedMode {
+                onStreamModeRequested?(mode)
+            }
+        }
+    }
+
+    /// VFO モードからメモリーモードへ移る。使用中のグループの
+    /// 呼び出し中（または先頭）のチャンネルを呼び出す。
+    /// グループにチャンネルが無ければ移らない。
+    private func enterMemoryMode() {
+        switch memoryGroup {
+        case .user:
+            guard let first = memories.first else { return }
+            recallChannel(currentChannelNumber
+                .flatMap { channel(number: $0) != nil ? $0 : nil }
+                ?? first.number)
+        default:
+            let list = MemoryPresets.channels(for: memoryGroup)
+            guard !list.isEmpty else { return }
+            let index = currentPresetIndex
+                .flatMap { list.indices.contains($0) ? $0 : nil } ?? 0
+            recallPreset(group: memoryGroup, index: index)
         }
     }
 
@@ -350,6 +534,23 @@ final class ReceiverState: ObservableObject {
     struct ListRow: Equatable {
         var title: String
         var detail: String? = nil
+    }
+
+    /// チャンネル一覧の1行の題。プリセットは名前と周波数、
+    /// 消防は名前そのものが周波数、ユーザー登録分は番号と
+    /// 名前（無ければ周波数）で出す。
+    static func channelListTitle(_ entry: MemoryEntry) -> String {
+        let frequency = frequencyText(entry.frequencyHz)
+        switch entry.group {
+        case .fire:
+            return entry.name
+        case .user:
+            let number = String(format: "%03d", entry.number)
+            return entry.name.isEmpty
+                ? "\(number) \(frequency)" : "\(number) \(entry.name)"
+        default:
+            return "\(entry.name) \(frequency)"
+        }
     }
 
     /// 現在の画面の行一覧。選択画面でない画面では空。
@@ -372,7 +573,14 @@ final class ReceiverState: ObservableObject {
                 ListRow(title: "\(option.label)k")
             }
         case .memoryKindSelect:
-            return [ListRow(title: "オールメモリー", detail: "●")]
+            return MemoryGroup.allCases.map { group in
+                ListRow(title: group.title,
+                        detail: group == memoryGroup ? "●" : nil)
+            }
+        case .memoryChannelList:
+            return entries(for: browsingGroup).map { entry in
+                ListRow(title: Self.channelListTitle(entry))
+            }
         case .memoryForm:
             guard let form = memoryForm else { return [] }
             var rows = [
@@ -452,6 +660,9 @@ final class ReceiverState: ObservableObject {
             openScreen(.receive)
         case .modeGenre, .memoryKindSelect, .setCategory, .quickRecallList:
             openScreen(.receive)
+        case .memoryChannelList:
+            openScreen(.memoryKindSelect,
+                       selection: MemoryGroup.allCases.firstIndex(of: browsingGroup) ?? 0)
         }
     }
 
@@ -496,6 +707,26 @@ final class ReceiverState: ObservableObject {
                 openScreen(.receive)
             }
         case .memoryKindSelect:
+            browsingGroup = MemoryGroup.allCases[selectionIndex]
+            // 使用中のグループを開いたら、呼び出し中の位置から
+            // 一覧を始める。
+            var initial = 0
+            if browsingGroup == memoryGroup, let entry = currentEntry {
+                let list = entries(for: browsingGroup)
+                if let position = list.firstIndex(of: entry) {
+                    initial = position
+                }
+            }
+            openScreen(.memoryChannelList, selection: initial)
+        case .memoryChannelList:
+            let list = entries(for: browsingGroup)
+            guard list.indices.contains(selectionIndex) else { return }
+            let entry = list[selectionIndex]
+            if entry.group == .user {
+                recallChannel(entry.number)
+            } else {
+                recallPreset(group: entry.group, index: selectionIndex)
+            }
             openScreen(.receive)
         case .memoryForm:
             confirmFormItem(selectionIndex)
@@ -583,7 +814,9 @@ final class ReceiverState: ObservableObject {
             memoryForm = nil
             if wasEdit {
                 operatingMode = .memory
+                memoryGroup = .user
                 currentChannelNumber = number
+                currentPresetIndex = nil
                 memoryStepOverride = nil
             } else {
                 // 書き込み後は VFO モードに戻る（実機の作法）
@@ -951,21 +1184,23 @@ final class ReceiverState: ObservableObject {
     }
 
     /// [SET] 長押し。メモリーモードでは、呼び出し中のチャンネルの
-    /// 情報を VFO へ移す。
+    /// 情報を VFO へ移す（全グループ共通）。
     func pressSetLong() {
         guard !keyLocked else { return }
         guard screen == .receive, operatingMode == .memory,
-              let number = currentChannelNumber,
-              let channel = channel(number: number) else { return }
-        vfoFrequencyHz = channel.frequencyHz
-        stepHz = channel.stepHz
+              let entry = currentEntry else { return }
+        vfoFrequencyHz = entry.frequencyHz
+        stepHz = entry.stepHz
         operatingMode = .vfo
         currentChannelNumber = nil
-        if let mode = StreamMode(rawValue: channel.modeRaw),
-           mode != selectedMode {
+        currentPresetIndex = nil
+        if let mode = entry.mode, mode != selectedMode {
             onStreamModeRequested?(mode)
         }
-        setNotice("メモリー \(String(format: "%03d", number)) を VFO に移しました")
+        let label = entry.group == .user
+            ? "メモリー \(String(format: "%03d", entry.number))"
+            : entry.name
+        setNotice("\(label) を VFO に移しました")
     }
 
     func pressMode() {
@@ -1024,18 +1259,16 @@ final class ReceiverState: ObservableObject {
         guard !keyLocked else { return }
         guard !isEnteringFrequency else { return }
         switch screen {
-        case .memoryKindSelect:
+        case .memoryKindSelect, .memoryChannelList:
             confirmSelection()
         case .receive:
             if funcActive {
                 clearFunc()
                 openMemoryForm()
             } else if operatingMode == .vfo {
-                // メモリー登録が済むまでメモリーモードは動作しない
-                guard let first = memories.first else { return }
-                recallChannel(currentChannelNumber
-                    .flatMap { channel(number: $0) != nil ? $0 : nil }
-                    ?? first.number)
+                // 使用中のグループにチャンネルが無ければ
+                // メモリーモードへは移らない
+                enterMemoryMode()
             } else {
                 operatingMode = .vfo
             }
@@ -1062,21 +1295,37 @@ final class ReceiverState: ObservableObject {
             memories.sort { $0.number < $1.number }
             saveMemories()
             setNotice("メモリー \(String(format: "%03d", number)) に登録しました")
-        } else if operatingMode == .memory {
-            openScreen(.memoryKindSelect)
+        } else {
+            // グループの選択。メモリーモードでは実機の作法どおり、
+            // VFO モードでも開けるようにしているのは、ユーザー
+            // グループが空でもプリセットへ辿り着けるようにする
+            // ため。
+            openScreen(.memoryKindSelect,
+                       selection: MemoryGroup.allCases.firstIndex(of: memoryGroup) ?? 0)
         }
     }
 
     private func openMemoryForm() {
-        if operatingMode == .memory,
-           let number = currentChannelNumber,
-           let channel = channel(number: number) {
+        if operatingMode == .memory, let entry = currentEntry,
+           entry.group == .user,
+           let channel = channel(number: entry.number) {
             memoryForm = MemoryForm(
                 isEdit: true,
-                number: number,
+                number: entry.number,
                 frequencyHz: channel.frequencyHz,
                 mode: StreamMode(rawValue: channel.modeRaw),
                 stepHz: channel.stepHz,
+                pending: nil)
+        } else if operatingMode == .memory, let entry = currentEntry {
+            // プリセットを呼び出し中は、その内容を初期値にして
+            // 新しいユーザー登録として開く（プリセット自体は
+            // 編集できない）。
+            memoryForm = MemoryForm(
+                isEdit: false,
+                number: smallestFreeNumber,
+                frequencyHz: entry.frequencyHz,
+                mode: entry.mode,
+                stepHz: entry.stepHz,
                 pending: nil)
         } else {
             memoryForm = MemoryForm(
@@ -1210,17 +1459,27 @@ final class ReceiverState: ObservableObject {
         }
     }
 
-    /// メモリーモードでのチャンネル送り。登録済みチャンネルの
-    /// 並びを循環する。
+    /// メモリーモードでのチャンネル送り。使用中のグループの
+    /// チャンネルの並びを循環する。
     private func moveChannel(by delta: Int) {
-        guard !memories.isEmpty else { return }
-        let numbers = memories.map(\.number)
-        let current = currentChannelNumber.flatMap {
-            numbers.firstIndex(of: $0)
-        } ?? 0
-        var next = (current + delta) % numbers.count
-        if next < 0 { next += numbers.count }
-        recallChannel(numbers[next])
+        switch memoryGroup {
+        case .user:
+            guard !memories.isEmpty else { return }
+            let numbers = memories.map(\.number)
+            let current = currentChannelNumber.flatMap {
+                numbers.firstIndex(of: $0)
+            } ?? 0
+            var next = (current + delta) % numbers.count
+            if next < 0 { next += numbers.count }
+            recallChannel(numbers[next])
+        default:
+            let list = MemoryPresets.channels(for: memoryGroup)
+            guard !list.isEmpty else { return }
+            let current = currentPresetIndex ?? 0
+            var next = (current + delta) % list.count
+            if next < 0 { next += list.count }
+            recallPreset(group: memoryGroup, index: next)
+        }
     }
 
     // MARK: - 1MHz ステップ調整

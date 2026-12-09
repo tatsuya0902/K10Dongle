@@ -608,7 +608,7 @@ struct ReceiverView: View {
                 reserve += 8 + font.displayWidth("OFFSET STEP", kind: .label)
             }
             if receiverState.operatingMode == .memory,
-               let number = receiverState.currentChannelNumber {
+               let number = receiverState.currentEntry?.number {
                 let text = String(format: "%03d", number)
                 reserve += 8 + font.displayWidth(text, kind: .label)
             }
@@ -659,7 +659,7 @@ struct ReceiverView: View {
                                             u: u, size: 13))
                     }
                     if receiverState.operatingMode == .memory,
-                       let number = receiverState.currentChannelNumber {
+                       let number = receiverState.currentEntry?.number {
                         lcdBitmapOrText(String(format: "%03d", number),
                                         kind: .label, u: u, color: .white,
                                         maxWidthPx: 40,
@@ -798,7 +798,7 @@ struct ReceiverView: View {
     private var isGridScreen: Bool {
         switch receiverState.screen {
         case .stepSelect, .setCategory, .modeDetail, .recordingsList,
-             .importFileList:
+             .importFileList, .memoryChannelList:
             return true
         default:
             return false
@@ -1186,6 +1186,7 @@ struct ReceiverView: View {
         case .modeDetail: return "MODE"
         case .stepSelect: return "STEP"
         case .memoryKindSelect: return "メモリー"
+        case .memoryChannelList: return receiverState.browsingGroup.title
         case .memoryForm:
             return receiverState.memoryForm?.isEdit == true ? "EDIT" : "WRITE"
         case .memoryFormNumber: return "WRITE"
