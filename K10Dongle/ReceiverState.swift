@@ -157,6 +157,12 @@ final class ReceiverState: ObservableObject {
     /// モード選択が決まったときの依頼先。ContentView が
     /// ParameterPackStore へつなぐ。
     var onStreamModeRequested: ((StreamMode) -> Void)?
+    /// 周波数が確定・変更されたときの依頼先。ContentView が
+    /// 本体への反映（StreamController の動作7）へつなぐ。
+    /// 対象は手打ちの確定、メモリー呼び出し、受信画面での
+    /// ダイヤルのステップ送り。メモリーフォームの編集中の
+    /// 周波数は、登録が確定するまで本体へは送らない。
+    var onFrequencyChangeRequested: ((Double) -> Void)?
 
     /// LCD の MODE 表示に出す名前。
     var modeDisplayName: String {
@@ -270,6 +276,7 @@ final class ReceiverState: ObservableObject {
         case .vfo:
             operatingMode = .vfo
             vfoFrequencyHz = value
+            onFrequencyChangeRequested?(value)
         case .memoryForm:
             memoryForm?.frequencyHz = value
         }
@@ -319,12 +326,14 @@ final class ReceiverState: ObservableObject {
         saveMemories()
     }
 
-    /// チャンネルを呼び出す。方式が今と違えば切り替えも依頼する。
+    /// チャンネルを呼び出す。周波数は本体への反映を依頼し、
+    /// 方式が今と違えば切り替えも依頼する。
     private func recallChannel(_ number: Int) {
         guard let channel = channel(number: number) else { return }
         operatingMode = .memory
         currentChannelNumber = number
         memoryStepOverride = nil
+        onFrequencyChangeRequested?(channel.frequencyHz)
         if let mode = StreamMode(rawValue: channel.modeRaw),
            mode != selectedMode {
             onStreamModeRequested?(mode)
@@ -1173,7 +1182,11 @@ final class ReceiverState: ObservableObject {
             if operatingMode == .vfo {
                 let factor = funcActive ? 10.0 : 1.0
                 let next = vfoFrequencyHz + Double(clicks) * stepHz * factor
-                vfoFrequencyHz = min(max(next, 18_000_000), 1_160_000_000)
+                let clamped = min(max(next, 18_000_000), 1_160_000_000)
+                if clamped != vfoFrequencyHz {
+                    vfoFrequencyHz = clamped
+                    onFrequencyChangeRequested?(clamped)
+                }
             } else {
                 moveChannel(by: clicks * (funcActive ? 10 : 1))
             }

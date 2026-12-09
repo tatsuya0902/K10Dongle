@@ -20,6 +20,12 @@ import Foundation
 ///   送る。本体は合図が5秒途絶えると自動で止まる仕様なので、この問い
 ///   合わせが生存の合図を兼ねる
 /// - 停止は種別723の動作 0
+/// - 周波数の変更は種別723の動作7で本体へ送る（本体側の確定
+///   仕様、dongle14）。接続していなければ送らない。流している
+///   最中は、動作7だけで同調が切り替わるかどうか本体側の
+///   確定情報が無いため、安全側に倒して「停止（動作0）→
+///   動作7 → 開始手順（合図とモードの送り直しを含む）」の
+///   順で送り直す
 /// - 状態は 723 の応答フラグで判定する（0 = 停止中、0以外 = 取り込み中）
 /// - 接続が切れたら合図を止める。再接続したら、本人が開始したままの
 ///   意図が残っていれば、開始から流し直す
@@ -30,6 +36,14 @@ final class StreamController: ObservableObject {
     static let settingsMaxPayloadBytes: UInt8 = 112
     /// 本体が流しているかどうか（723 の応答で確認できた状態）
     @Published private(set) var isStreaming = false
+    /// 本体とつながっているかどうか（購読が成立している間）。
+    /// 周波数の変更を本体へ送るかどうかの判定に使う。
+    private(set) var isConnected = false
+    /// 流し中の周波数変更に伴う再開始の途中かどうか。再開始の
+    /// 停止への応答（フラグ 0）を、本体の自動停止と取り違えて
+    /// 開始の意図を落とさないための守り。開始への応答
+    /// （フラグ 0 以外）が届いたら下ろす。
+    private var retuneRestartPending = false
     /// 開始の意図があるかどうか。切断をまたいでも保持し、
     /// 再接続時に流し直すかの判定に使う。
     @Published private(set) var wantsStreaming = false
@@ -60,9 +74,33 @@ final class StreamController: ObservableObject {
 
     func stopStreaming() {
         wantsStreaming = false
+        retuneRestartPending = false
         stopKeepalive()
         isStreaming = false
         sendAction(0)
+    }
+
+    /// 周波数の変更を本体へ反映する（種別723の動作7）。
+    /// パネルの状態機械（ReceiverState）から、周波数が確定・
+    /// 変更されるたびに呼ばれる。
+    /// 接続していなければ何も送らない（アプリ内状態だけが
+    /// 変わる）。接続していて流していないときは動作7だけを
+    /// 送る。流している最中は「停止（動作0）→ 動作7 → 開始
+    /// 手順」の順で送り直す（開始手順の中で合図の武装と
+    /// モードの送り直しも行われる）。合図のタイマーは張った
+    /// ままにし、開始手順の中で武装し直される。
+    /// 本体は BandOf で判定できない周波数を無視する。表示は
+    /// アプリの状態を出す前提で、本体の読み戻しは行わない。
+    func applyFrequency(_ frequencyHz: Double) {
+        guard isConnected else { return }
+        if wantsStreaming {
+            retuneRestartPending = true
+            sendAction(0)
+            sendTune(frequencyHz)
+            beginCapture()
+        } else {
+            sendTune(frequencyHz)
+        }
     }
 
     /// 流すモードを設定する。流している最中なら、本体へ動作8を
@@ -93,11 +131,14 @@ final class StreamController: ObservableObject {
     /// 手動で止める操作はセットモードの接続設定に置く。止めた後に
     /// 切断・再接続した場合は、電源を入れ直した扱いでまた始める。
     func handleSubscribed() {
+        isConnected = true
         startStreaming()
     }
 
     /// 切断されたときに呼ばれる。合図は止めるが、開始の意図は残す。
     func handleDisconnected() {
+        isConnected = false
+        retuneRestartPending = false
         stopKeepalive()
         isStreaming = false
     }
@@ -110,12 +151,15 @@ final class StreamController: ObservableObject {
         lastStatusFlag = flag
         if flag != 0 {
             isStreaming = true
+            retuneRestartPending = false
         } else {
             isStreaming = false
-            if wantsStreaming {
+            if wantsStreaming && !retuneRestartPending {
                 // 自分から停止を送っていないのに本体が止まっている。
                 // 本体側の自動停止とみなし、合図の送信も止める。
                 // 開始し直すときは使う人が押し直す。
+                // （周波数変更に伴う再開始の途中の停止応答は、
+                // retuneRestartPending が立っている間はここへ入らない）
                 wantsStreaming = false
                 stopKeepalive()
             }
@@ -145,6 +189,12 @@ final class StreamController: ObservableObject {
     private func sendModeSwitch() {
         sendPayload?(DongleProtocol.captureModePayload(
             modeArgument: streamMode.deviceArgument))
+    }
+
+    /// 動作7（周波数切り替え）を送る。
+    private func sendTune(_ frequencyHz: Double) {
+        sendPayload?(DongleProtocol.captureTunePayload(
+            frequencyHz: frequencyHz))
     }
 
     private func sendAction(_ action: UInt8) {

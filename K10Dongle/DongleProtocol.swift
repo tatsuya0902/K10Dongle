@@ -12,7 +12,7 @@ import Foundation
 /// （サイズはペイロード全体から先頭4バイトを引いた値）。
 enum DongleProtocol {
     /// 種別723: 取り込み制御（開始・停止・状態問い合わせ・設定変更・
-    /// ドングルモード解除）
+    /// ドングルモード解除・周波数切り替え・モード切り替え）
     static let captureControlType: UInt16 = 723
     /// 種別728（0x2D8）: 本体から流れ続けるシンボル列の枠。
     /// 726（0x2D6）はフラッシュ読み取りの返事に使われている別の種別。
@@ -65,6 +65,7 @@ enum DongleProtocol {
     /// - 1: 開始
     /// - 5: 設定変更（下の captureSettingsPayload を使う）
     /// - 6: ドングルモード解除（BLE＝ポート2からのときだけ有効）
+    /// - 7: 周波数切り替え（下の captureTunePayload を使う）
     /// - 8: モード切り替え（下の captureModePayload を使う）
     /// - 0xFF: 状態問い合わせ（ポート2から送ると生存の合図＝武装も兼ねる）
     static func captureControlPayload(action: UInt8) -> Data {
@@ -87,6 +88,22 @@ enum DongleProtocol {
         payload.append(5)
         payload.appendLE(intervalTicks)
         payload.append(maxPayloadBytes)
+        return payload
+    }
+
+    /// 723 の動作7（周波数切り替え）の要求ペイロード。
+    /// 並びは本体側の確定仕様（dongle14）のとおり、フレームの
+    /// +4 が動作番号（7）、+5〜+8 が周波数の u32le（10Hz 単位）。
+    /// 側の指定は無く、本体の現用レコード（いま表示している側）
+    /// が対象で、バンドは本体側が周波数から決める。フラッシュ
+    /// への保存はされない（電源を入れ直すと保存済みの周波数に
+    /// 戻る）。BandOf で判定できない周波数は本体が無視する。
+    static func captureTunePayload(frequencyHz: Double) -> Data {
+        var payload = Data()
+        payload.appendLE(captureControlType)
+        payload.appendLE(UInt16(5))
+        payload.append(7)
+        payload.appendLE(UInt32((frequencyHz / 10).rounded()))
         return payload
     }
 
@@ -280,5 +297,12 @@ extension Data {
     mutating func appendLE(_ value: UInt16) {
         append(UInt8(value & 0xFF))
         append(UInt8((value >> 8) & 0xFF))
+    }
+
+    mutating func appendLE(_ value: UInt32) {
+        append(UInt8(value & 0xFF))
+        append(UInt8((value >> 8) & 0xFF))
+        append(UInt8((value >> 16) & 0xFF))
+        append(UInt8((value >> 24) & 0xFF))
     }
 }

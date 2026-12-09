@@ -58,6 +58,11 @@ struct ContentView: View {
                 receiverState.onStreamModeRequested = { mode in
                     packStore.selectMode(mode)
                 }
+                // 周波数の確定・変更は、本体へ動作7で反映する
+                // （接続していなければ StreamController 側で送らない）。
+                receiverState.onFrequencyChangeRequested = { frequencyHz in
+                    streamController.applyFrequency(frequencyHz)
+                }
                 streamReceiver.triggerRequiredHits =
                     Self.requiredHits(forSqlLevel: receiverState.sqlLevel)
                 updateTriggerArming()
