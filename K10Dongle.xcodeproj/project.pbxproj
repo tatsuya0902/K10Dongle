@@ -25,6 +25,9 @@
 		5A1D0C6B8E2F4A7B9C0D1E02 /* DongleProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C6B8E2F4A7B9C0D1E01 /* DongleProtocol.swift */; };
 		5A1D0C6B8E2F4A7B9C0D1E04 /* StreamReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C6B8E2F4A7B9C0D1E03 /* StreamReceiver.swift */; };
 		5A1D0C6B8E2F4A7B9C0D1E06 /* StreamController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C6B8E2F4A7B9C0D1E05 /* StreamController.swift */; };
+		5A1D0C6B8E2F4A7B9C0D1E08 /* LiveT61Decoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C6B8E2F4A7B9C0D1E07 /* LiveT61Decoder.swift */; };
+		5A1D0C6B8E2F4A7B9C0D1E0A /* LiveAudioController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C6B8E2F4A7B9C0D1E09 /* LiveAudioController.swift */; };
+		5A1D0C6B8E2F4A7B9C0D1E0C /* LivePlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C6B8E2F4A7B9C0D1E0B /* LivePlayback.swift */; };
 		98B5F5E9BC938F291E6C85B9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4B05BA051ABBE5D707E90E58 /* Assets.xcassets */; };
 		1278ED3033599AEA3390377E /* T61Decoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45F148EFD83F733DBBFB4C93 /* T61Decoder.swift */; };
 		0444BDE945E5D97C5DD9F40E /* T61Audio.swift in Sources */ = {isa = PBXBuildFile; fileRef = B37BB777340256A6918834DC /* T61Audio.swift */; };
@@ -65,6 +68,9 @@
 		5A1D0C6B8E2F4A7B9C0D1E01 /* DongleProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DongleProtocol.swift; sourceTree = "<group>"; };
 		5A1D0C6B8E2F4A7B9C0D1E03 /* StreamReceiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamReceiver.swift; sourceTree = "<group>"; };
 		5A1D0C6B8E2F4A7B9C0D1E05 /* StreamController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamController.swift; sourceTree = "<group>"; };
+		5A1D0C6B8E2F4A7B9C0D1E07 /* LiveT61Decoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveT61Decoder.swift; sourceTree = "<group>"; };
+		5A1D0C6B8E2F4A7B9C0D1E09 /* LiveAudioController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveAudioController.swift; sourceTree = "<group>"; };
+		5A1D0C6B8E2F4A7B9C0D1E0B /* LivePlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivePlayback.swift; sourceTree = "<group>"; };
 		4B05BA051ABBE5D707E90E58 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		0A7B65F3D61EA26CC8672638 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		45F148EFD83F733DBBFB4C93 /* T61Decoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T61Decoder.swift; sourceTree = "<group>"; };
@@ -126,6 +132,9 @@
 				5A1D0C6B8E2F4A7B9C0D1E01 /* DongleProtocol.swift */,
 				5A1D0C6B8E2F4A7B9C0D1E03 /* StreamReceiver.swift */,
 				5A1D0C6B8E2F4A7B9C0D1E05 /* StreamController.swift */,
+				5A1D0C6B8E2F4A7B9C0D1E07 /* LiveT61Decoder.swift */,
+				5A1D0C6B8E2F4A7B9C0D1E09 /* LiveAudioController.swift */,
+				5A1D0C6B8E2F4A7B9C0D1E0B /* LivePlayback.swift */,
 				45F148EFD83F733DBBFB4C93 /* T61Decoder.swift */,
 				B37BB777340256A6918834DC /* T61Audio.swift */,
 				7A98C0DE0000000000000001 /* T98Protocol.swift */,
@@ -245,6 +254,9 @@
 				5A1D0C6B8E2F4A7B9C0D1E02 /* DongleProtocol.swift in Sources */,
 				5A1D0C6B8E2F4A7B9C0D1E04 /* StreamReceiver.swift in Sources */,
 				5A1D0C6B8E2F4A7B9C0D1E06 /* StreamController.swift in Sources */,
+				5A1D0C6B8E2F4A7B9C0D1E08 /* LiveT61Decoder.swift in Sources */,
+				5A1D0C6B8E2F4A7B9C0D1E0A /* LiveAudioController.swift in Sources */,
+				5A1D0C6B8E2F4A7B9C0D1E0C /* LivePlayback.swift in Sources */,
 				1278ED3033599AEA3390377E /* T61Decoder.swift in Sources */,
 				0444BDE945E5D97C5DD9F40E /* T61Audio.swift in Sources */,
 				7A98C0DE0000000000000002 /* T98Protocol.swift in Sources */,

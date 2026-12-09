@@ -64,6 +64,13 @@ final class StreamReceiver: ObservableObject {
     /// 受信のたびの通知先。ContentView が StreamController の
     /// 受信駆動の合図（noteReceivedActivity）へつなぐ。
     var onReceiveActivity: (() -> Void)?
+    /// ライブ再生への dibit 列の渡し先。ContentView が
+    /// LiveAudioController へつなぐ。トリガー保存とは独立に、
+    /// 位置が連続している枠の列だけを渡す。
+    var onLiveSymbols: (([UInt8]) -> Void)?
+    /// ライブ再生への途切れの知らせ。位置の連続が切れた
+    /// ところ（欠けのある枠、CRC 不一致、追跡のリセット）で呼ぶ。
+    var onLiveBreak: (() -> Void)?
     /// トリガー保存のセッション開始に要る情報の供給元。
     /// ContentView が、現在の方式データと周波数から組み立てて返す。
     /// セッションを始められない状態（方式データが無い等）では nil。
@@ -208,6 +215,7 @@ final class StreamReceiver: ObservableObject {
                     let before = counterSnapshot()
                     countCRC += 1
                     detector?.breakContinuity()
+                    onLiveBreak?()
                     let item = BufferedItem(
                         kind: .streamFrameBadCRC(
                             payloadLength: frame.payload.count, rssi: rssi),
@@ -274,6 +282,7 @@ final class StreamReceiver: ObservableObject {
         countRewinds = 0
         buffer = []
         detector?.breakContinuity()
+        onLiveBreak?()
         recentHitTimes = []
         publish()
     }
@@ -353,12 +362,13 @@ final class StreamReceiver: ObservableObject {
             at: now, countersBefore: countersBefore)
         appendToBuffer(item)
 
-        // 同期語の見張り。位置が連続している枠の列だけを渡し、
-        // 飛びがあるところでは列を切る。
-        if let detector {
-            if trackPosition {
+        // 同期語の見張りと、ライブ再生への供給。どちらも、
+        // 位置が連続している枠の列だけを渡し、飛びがある
+        // ところでは列を切る。
+        if trackPosition {
+            let dibits = frame.symbols.map { $0.dibit }
+            if let detector {
                 if !continuous { detector.breakContinuity() }
-                let dibits = frame.symbols.map { $0.dibit }
                 if detector.feed(dibits) {
                     lastHitAt = now
                     recentHitTimes.append(now)
@@ -371,6 +381,8 @@ final class StreamReceiver: ObservableObject {
                     }
                 }
             }
+            if !continuous { onLiveBreak?() }
+            onLiveSymbols?(dibits)
         }
         writeItem(item)
     }

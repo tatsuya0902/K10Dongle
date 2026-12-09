@@ -8,6 +8,8 @@ struct ContentView: View {
     @EnvironmentObject private var streamController: StreamController
     @EnvironmentObject private var streamReceiver: StreamReceiver
     @StateObject private var recorder = SessionRecorder()
+    @StateObject private var liveAudio = LiveAudioController()
+    @StateObject private var livePlayback = LivePlayback()
 
     var body: some View {
         ReceiverView(recorder: recorder)
@@ -28,6 +30,22 @@ struct ContentView: View {
                 streamReceiver.onReceiveActivity = {
                     streamController.noteReceivedActivity()
                 }
+                // ライブ再生の結線。受けた dibit 列と途切れを
+                // 復号器へ渡し、出た PCM を再生側へ渡す。
+                // トリガー保存とは独立に動く。
+                streamReceiver.onLiveSymbols = { dibits in
+                    liveAudio.feed(dibits: dibits)
+                }
+                streamReceiver.onLiveBreak = {
+                    liveAudio.breakContinuity()
+                }
+                liveAudio.onPCM = { samples in
+                    livePlayback.append(samples)
+                }
+                liveAudio.onActivationChanged = { _ in
+                    updateLivePlaybackRunning()
+                }
+                updateLiveAudio()
                 // 状態の復元で、画面が出る前に購読まで戻って
                 // いた場合は、接続の変化が届かないため、ここで
                 // StreamController 側の状態を合わせる（流しの
@@ -100,6 +118,7 @@ struct ContentView: View {
                 default:
                     break
                 }
+                updateLivePlaybackRunning()
             }
             .onChange(of: packStore.selectedMode) { _, newMode in
                 // モードの切り替え。受け側を先に切り替えて（開いている
@@ -110,10 +129,18 @@ struct ContentView: View {
                 streamController.applyStreamMode(newMode)
                 syncPanelModes()
                 updateTriggerArming()
+                updateLiveAudio()
             }
             .onChange(of: packStore.packs) { _, _ in
                 syncPanelModes()
                 updateTriggerArming()
+                updateLiveAudio()
+            }
+            .onChange(of: receiverState.livePlaybackEnabled) { _, _ in
+                updateLiveAudio()
+            }
+            .onChange(of: streamController.wantsStreaming) { _, _ in
+                updateLivePlaybackRunning()
             }
             .onChange(of: receiverState.recordingEnabled) { _, _ in
                 updateTriggerArming()
@@ -154,6 +181,28 @@ struct ContentView: View {
     /// レベル 0〜10 は1回（従来動作）、11〜21 は2回、22〜32 は3回。
     static func requiredHits(forSqlLevel level: Int) -> Int {
         1 + min(max(level, 0), 32) / 11
+    }
+
+    /// ライブ再生の有効・無効を、現在の設定・モード・
+    /// 方式データで更新し、再生側の開始・停止もあわせて決める。
+    private func updateLiveAudio() {
+        liveAudio.update(enabled: receiverState.livePlaybackEnabled,
+                         mode: packStore.selectedMode,
+                         pack: packStore.currentPack)
+        updateLivePlaybackRunning()
+    }
+
+    /// 再生側を回すのは、ライブ再生が有効で、接続していて、
+    /// 流しの意図がある間だけ。回している間は、復号音声が
+    /// 無い間も無音を流し続ける（LivePlayback 側の仕組み）。
+    /// ライブ再生オフ、または流し停止のときは止める。
+    private func updateLivePlaybackRunning() {
+        if liveAudio.isActive && streamController.isConnected
+            && streamController.wantsStreaming {
+            livePlayback.start()
+        } else {
+            livePlayback.stop()
+        }
     }
 
     /// 録音 ON の間は、方式データがあれば信号トリガーの待機を

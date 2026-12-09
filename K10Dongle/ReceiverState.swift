@@ -365,6 +365,11 @@ final class ReceiverState: ObservableObject {
     @Published var recordingEnabled: Bool = true {
         didSet { saveSettings() }
     }
+    /// ライブ再生（実時間の復号・再生）の ON/OFF。セットモードの
+    /// 項目。録音とは独立で、OFF でも録音は続く。
+    @Published var livePlaybackEnabled: Bool = true {
+        didSet { saveSettings() }
+    }
 
     /// 呼び出し中のチャンネル（全グループ共通の表現）。
     /// メモリーモードでないときは nil。
@@ -932,7 +937,12 @@ final class ReceiverState: ObservableObject {
         case .setItems:
             confirmSettingsItem(selectionIndex)
         case .setValue:
-            recordingEnabled = (selectionIndex == 1)
+            switch setValueTarget {
+            case .recording:
+                recordingEnabled = (selectionIndex == 1)
+            case .livePlayback:
+                livePlaybackEnabled = (selectionIndex == 1)
+            }
             openScreen(.setItems)
         case .recordingsList:
             // 選んだデータは操作用のシートで開く。一覧の画面は
@@ -1094,6 +1104,7 @@ final class ReceiverState: ObservableObject {
         enum Action {
             case none
             case valueRecording
+            case valueLivePlayback
             case panel(PanelAction)
             case sql
             case modeSelect
@@ -1119,6 +1130,9 @@ final class ReceiverState: ObservableObject {
                 SettingsItem(title: "録音データ",
                              detail: "\(context.recordingsCount) 件",
                              action: .recordings),
+                SettingsItem(title: "ライブ再生",
+                             detail: livePlaybackEnabled ? "ON" : "OFF",
+                             action: .valueLivePlayback),
             ]
         case "接続":
             return [
@@ -1176,6 +1190,15 @@ final class ReceiverState: ObservableObject {
         }
     }
 
+    /// 値の選択画面で、どの設定の値を選んでいるか。
+    /// 録音とライブ再生で同じ画面（OFF/ON の2行）を使うため、
+    /// 開いた項目側で対象を覚えておく。
+    private enum SetValueTarget {
+        case recording
+        case livePlayback
+    }
+    private var setValueTarget: SetValueTarget = .recording
+
     private func confirmSettingsItem(_ index: Int) {
         let items = settingsItems
         guard items.indices.contains(index) else { return }
@@ -1183,7 +1206,11 @@ final class ReceiverState: ObservableObject {
         case .none:
             break
         case .valueRecording:
+            setValueTarget = .recording
             openScreen(.setValue, selection: recordingEnabled ? 1 : 0)
+        case .valueLivePlayback:
+            setValueTarget = .livePlayback
+            openScreen(.setValue, selection: livePlaybackEnabled ? 1 : 0)
         case .sql:
             sqlReturnToSetItems = true
             openScreen(.sqlAdjust)
@@ -1733,6 +1760,7 @@ final class ReceiverState: ObservableObject {
     private static let memoriesKey = "k10dongle.memories.v1"
     private static let quickRecallsKey = "k10dongle.quickrecalls.v1"
     private static let recordingKey = "k10dongle.recordingEnabled.v1"
+    private static let livePlaybackKey = "k10dongle.livePlaybackEnabled.v1"
     private static let sqlKey = "k10dongle.sqlLevel.v1"
 
     init() {
@@ -1745,11 +1773,25 @@ final class ReceiverState: ObservableObject {
            let decoded = try? JSONDecoder().decode([Int: QuickRecall].self, from: data) {
             quickRecalls = decoded
         }
-        if defaults.object(forKey: Self.recordingKey) != nil {
-            recordingEnabled = defaults.bool(forKey: Self.recordingKey)
+        // 設定値は、代入より前に全部読み出しておく。
+        // ラッパー付きのプロパティは init の中の代入でも
+        // didSet（saveSettings）が動くため、項目ごとに
+        // 読んで代入する進め方だと、まだ読み込んでいない
+        // 項目の保存値が初期値で上書きされてしまう。
+        let storedRecording = defaults.object(forKey: Self.recordingKey) != nil
+            ? defaults.bool(forKey: Self.recordingKey) : nil
+        let storedLivePlayback = defaults.object(forKey: Self.livePlaybackKey) != nil
+            ? defaults.bool(forKey: Self.livePlaybackKey) : nil
+        let storedSql = defaults.object(forKey: Self.sqlKey) != nil
+            ? defaults.integer(forKey: Self.sqlKey) : nil
+        if let storedSql {
+            sqlLevel = min(max(storedSql, 0), 32)
         }
-        if defaults.object(forKey: Self.sqlKey) != nil {
-            sqlLevel = min(max(defaults.integer(forKey: Self.sqlKey), 0), 32)
+        if let storedRecording {
+            recordingEnabled = storedRecording
+        }
+        if let storedLivePlayback {
+            livePlaybackEnabled = storedLivePlayback
         }
     }
 
@@ -1767,6 +1809,7 @@ final class ReceiverState: ObservableObject {
 
     private func saveSettings() {
         UserDefaults.standard.set(recordingEnabled, forKey: Self.recordingKey)
+        UserDefaults.standard.set(livePlaybackEnabled, forKey: Self.livePlaybackKey)
         UserDefaults.standard.set(sqlLevel, forKey: Self.sqlKey)
     }
 }

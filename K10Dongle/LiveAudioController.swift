@@ -1,0 +1,77 @@
+import Foundation
+
+/// ライブ再生（実時間の復号・再生）の結線を担う。
+///
+/// StreamReceiver から dibit 列と途切れを受け、LiveT61Decoder
+/// で復号した PCM を再生側（LivePlayback）へ渡す。トリガー
+/// 保存とは独立に動く（ライブ再生が OFF でも保存は続くし、
+/// 保存していなくてもライブ再生はできる）。
+///
+/// 鳴らすのは T61 のときだけ。ライブ再生の設定が ON で、
+/// 選択中のモードが T61 で、方式データに T61 と M-CELP の
+/// 節がそろっているときに有効になる（shouldBeActive）。
+/// 有効・無効の切り替わりは onActivationChanged で知らせる。
+/// 再生側（LivePlayback）の開始・停止は、流しの状態も
+/// あわせて ContentView が決める（流しが動いている間だけ
+/// 回し、止まったら止める）。
+final class LiveAudioController {
+    /// PCM（320 サンプル単位）の渡し先。ContentView が
+    /// LivePlayback へつなぐ。
+    var onPCM: (([Int16]) -> Void)?
+    /// 有効・無効が切り替わったときの通知先。ContentView が
+    /// 再生側の開始・停止の再判定へつなぐ。
+    var onActivationChanged: ((Bool) -> Void)?
+
+    /// いまライブ再生が有効かどうか。
+    private(set) var isActive = false
+
+    private var decoder: LiveT61Decoder?
+    /// 復号器を組み立てた方式データ（変わったら組み直す）
+    private var configuredPack: ParameterPack?
+
+    /// ライブ再生を有効にする条件。
+    /// - 設定（livePlaybackEnabled）が ON
+    /// - 選択中のモードが T61（T98 では鳴らさない）
+    /// - 方式データに T61 と M-CELP の節がある
+    static func shouldBeActive(enabled: Bool, mode: StreamMode,
+                               pack: ParameterPack?) -> Bool {
+        guard enabled, mode == .t61, let pack else { return false }
+        return pack.t61 != nil && pack.mcelp != nil
+    }
+
+    /// 現在の設定・モード・方式データで状態を更新する。
+    /// 設定の切り替え、モードの切り替え、方式データの
+    /// 読み込みのたびに ContentView が呼ぶ。
+    func update(enabled: Bool, mode: StreamMode, pack: ParameterPack?) {
+        let active = Self.shouldBeActive(
+            enabled: enabled, mode: mode, pack: pack)
+        if active, let pack, let t61 = pack.t61, let mcelp = pack.mcelp {
+            if decoder == nil || configuredPack != pack {
+                let fresh = LiveT61Decoder(params: t61, tables: mcelp)
+                fresh.onPCM = { [weak self] samples in
+                    self?.onPCM?(samples)
+                }
+                decoder = fresh
+                configuredPack = pack
+            }
+        } else {
+            decoder = nil
+            configuredPack = nil
+        }
+        if active != isActive {
+            isActive = active
+            onActivationChanged?(active)
+        }
+    }
+
+    /// StreamReceiver から届いた dibit 列を復号器へ渡す。
+    /// 無効のときは何もしない。
+    func feed(dibits: [UInt8]) {
+        decoder?.feed(dibits)
+    }
+
+    /// 列の途切れ。復号器の状態を作り直す。
+    func breakContinuity() {
+        decoder?.breakContinuity()
+    }
+}
