@@ -272,9 +272,11 @@ final class BLELogStore {
         }
     }
 
-    /// 接続の節目を残す。stage は scanStart／discovered／
-    /// connecting／connected／subscribed／disconnected／
-    /// connectFailed のいずれか。
+    /// 接続の節目を残す。stage は scanStart／scanStop／
+    /// discovered／connecting／connected／subscribed／
+    /// disconnected／connectFailed／restore／
+    /// watchdogTimeout／centralState／disconnectRequested／
+    /// reselect のいずれか。
     func recordConnection(stage: String, detail: String? = nil,
                           error: String? = nil, now: Date = Date()) {
         queue.sync {
