@@ -5,6 +5,14 @@ import SwiftUI
 /// 表示部の座標系 (320x240) のピクセル単位で組み、u は
 /// 1ピクセル分の大きさ。字形のある文字列だけを描き、字形が
 /// 無い場合は呼び出し側が標準フォントに落とす。
+///
+/// 日本語フォントと見出し用フォントでは、描く前に文字列
+/// 全体のビットマップを組み立て、斜めの橋渡し埋め
+/// (DeviceFont.bridgeFilled) を掛けてから、各ピクセルの
+/// 矩形を少し広げて描く。斜めの線は角でしか接しない画素
+/// の階段でできていて、矩形の広げだけでは点と点が
+/// つながらず点線に見えるため、先にビットマップの段階で
+/// 点をつないでおく。
 struct BitmapText: View {
     var text: String
     var kind: DeviceFont.Kind
@@ -42,6 +50,39 @@ struct BitmapText: View {
                 .max() ?? 0)
     }
 
+    /// 文字列全体のビットマップ (行優先、幅 widthPx、
+    /// 高さ heightPx)。字形を送りの位置に並べて組み立て、
+    /// 日本語フォントと見出し用フォントでは斜めの橋渡し
+    /// 埋めを掛ける。周波数の大数字・小数字はもともと
+    /// 太く、斜めの階段もないので掛けない。
+    private var cells: [Bool] {
+        var grid = [Bool](repeating: false,
+                          count: widthPx * heightPx)
+        var cursor = 0
+        for ch in text {
+            guard let entry = font.glyph(for: ch, kind: kind)
+            else { continue }
+            let glyph = entry.glyph
+            for y in 0..<glyph.height where y < heightPx {
+                for x in 0..<glyph.width
+                        where glyph.pixel(x: x, y: y) {
+                    let gx = cursor + x
+                    if gx < widthPx {
+                        grid[y * widthPx + gx] = true
+                    }
+                }
+            }
+            cursor += entry.advance
+        }
+        switch kind {
+        case .menu, .label:
+            return DeviceFont.bridgeFilled(grid, width: widthPx,
+                                           height: heightPx)
+        case .huge, .small:
+            return grid
+        }
+    }
+
     var body: some View {
         Canvas { context, _ in
             // 字形ピクセルの矩形の縁は、端末ピクセルに吸着
@@ -60,33 +101,28 @@ struct BitmapText: View {
             func snap(_ v: CGFloat) -> CGFloat {
                 (v * scale).rounded() / scale
             }
+            let grid = cells
             var path = Path()
-            var cursor = 0
-            for ch in text {
-                guard let entry = font.glyph(for: ch, kind: kind)
-                else { continue }
-                let glyph = entry.glyph
-                for y in 0..<glyph.height {
-                    // 線を見やすくするため、ピクセルの矩形を
-                    // bold の分だけ広げる。広げる範囲は文字列
-                    // の枠の内側までで止める (上下左右とも)。
-                    let top = max(0, CGFloat(y) - bold)
-                    let bottom = min(CGFloat(heightPx),
-                                     CGFloat(y + 1) + bold)
-                    let y0 = snap(top * u)
-                    let y1 = snap(bottom * u)
-                    for x in 0..<glyph.width where glyph.pixel(x: x, y: y) {
-                        let left = max(0, CGFloat(cursor + x) - bold)
-                        let right = min(CGFloat(widthPx),
-                                        CGFloat(cursor + x + 1) + bold)
-                        let x0 = snap(left * u)
-                        let x1 = snap(right * u)
-                        path.addRect(CGRect(
-                            x: x0, y: y0,
-                            width: x1 - x0, height: y1 - y0))
-                    }
+            for y in 0..<heightPx {
+                // 線を見やすくするため、ピクセルの矩形を
+                // bold の分だけ広げる。広げる範囲は文字列
+                // の枠の内側までで止める (上下左右とも)。
+                let top = max(0, CGFloat(y) - bold)
+                let bottom = min(CGFloat(heightPx),
+                                 CGFloat(y + 1) + bold)
+                let y0 = snap(top * u)
+                let y1 = snap(bottom * u)
+                for x in 0..<widthPx
+                        where grid[y * widthPx + x] {
+                    let left = max(0, CGFloat(x) - bold)
+                    let right = min(CGFloat(widthPx),
+                                    CGFloat(x + 1) + bold)
+                    let x0 = snap(left * u)
+                    let x1 = snap(right * u)
+                    path.addRect(CGRect(
+                        x: x0, y: y0,
+                        width: x1 - x0, height: y1 - y0))
                 }
-                cursor += entry.advance
             }
             context.fill(path, with: .color(color))
         }

@@ -324,6 +324,44 @@ struct DeviceFont {
         let s = min(max(scale, 0.1), 1.0)
         return min(0.45, 0.25 / s)
     }
+
+    /// 斜めの橋渡し埋め。文字列のビットマップ (行優先の
+    /// [Bool]、幅 width、高さ height) について、空き
+    /// ピクセルのうち、上下左右の直角に隣り合う2つ
+    /// (北と東、東と南、南と西、西と北) が立っている
+    /// ものを埋めて返す。
+    ///
+    /// 実機フォントの斜めの線は、角でしか接しない画素の
+    /// 階段でできている。そのまま拡大すると点線に見え、
+    /// 矩形の広げ (boldExpansion) だけでは点と点が
+    /// つながらない。橋渡しのピクセルを埋めると、斜めに
+    /// 隣り合う画素同士が辺でつながり、線として読める。
+    /// 判定は元のビットマップだけを見て1回で行う。
+    /// 埋めたピクセルを元に繰り返すと際限なく広がり、
+    /// 字の内部の空きまで潰れるため、繰り返さない。
+    /// 上下や左右が向かい合う直線の並びには効かない
+    /// ので、口や日の内側のような空きは残る。送り幅や
+    /// 枠の大きさは変えない。
+    static func bridgeFilled(_ cells: [Bool], width: Int,
+                             height: Int) -> [Bool] {
+        guard width > 0, height > 0,
+              cells.count == width * height else { return cells }
+        func at(_ x: Int, _ y: Int) -> Bool {
+            x >= 0 && x < width && y >= 0 && y < height
+                && cells[y * width + x]
+        }
+        var out = cells
+        for y in 0..<height {
+            for x in 0..<width where !cells[y * width + x] {
+                let n = at(x, y - 1), s = at(x, y + 1)
+                let w = at(x - 1, y), e = at(x + 1, y)
+                if (n && e) || (e && s) || (s && w) || (w && n) {
+                    out[y * width + x] = true
+                }
+            }
+        }
+        return out
+    }
 }
 
 /// フォントデータの保持と、ファイル取り込みを担う。
