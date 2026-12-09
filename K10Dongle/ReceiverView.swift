@@ -94,9 +94,32 @@ struct ReceiverView: View {
         }
         .onAppear {
             updateSettingsContext()
+            // 候補の棄却は状態行の通知で伝える（一覧へは
+            // selectionActive の変化で自動で戻る）。
+            bleManager.onCandidateRejected = {
+                receiverState.setNotice(
+                    "選択した機器は本体ではありませんでした")
+            }
         }
         .onChange(of: bleManager.connectionState) { _, _ in
             updateSettingsContext()
+        }
+        .onChange(of: bleManager.selectionActive) { _, active in
+            // 選択式スキャンの間は機器の一覧を出し、候補の
+            // 接続が始まったら受信画面へ戻す。
+            if active {
+                receiverState.presentDeviceList()
+            } else {
+                receiverState.dismissDeviceList()
+            }
+        }
+        .onChange(of: bleManager.discoveredDevices) { _, devices in
+            receiverState.devices = devices.map { device in
+                ReceiverState.DeviceRow(
+                    id: device.id.uuidString,
+                    title: device.name,
+                    detail: "\(device.rssi) dBm")
+            }
         }
         .onChange(of: streamController.isStreaming) { _, _ in
             updateSettingsContext()
@@ -152,6 +175,15 @@ struct ReceiverView: View {
             default:
                 bleManager.disconnect()
             }
+        case .selectDevice(let identifier):
+            // 機器の一覧で選ばれた端末へ接続する。透過
+            // サービスの確認は BLEManager 側が行い、違う
+            // 機器だった場合は棄却の通知が返る。
+            if let uuid = UUID(uuidString: identifier) {
+                bleManager.connectToDevice(id: uuid)
+            }
+        case .reselectDevice:
+            bleManager.reselectDevice()
         case .toggleStreaming:
             if streamController.wantsStreaming || streamController.isStreaming {
                 streamController.stopStreaming()
@@ -831,7 +863,7 @@ struct ReceiverView: View {
     private var isGridScreen: Bool {
         switch receiverState.screen {
         case .stepSelect, .setCategory, .modeDetail, .recordingsList,
-             .importFileList, .memoryChannelList:
+             .importFileList, .memoryChannelList, .deviceList:
             return true
         default:
             return false
@@ -1240,6 +1272,7 @@ struct ReceiverView: View {
         case .setCategory, .setItems, .setValue: return "SETTING"
         case .recordingsList: return "録音データ"
         case .importFileList: return "読み込み"
+        case .deviceList: return "接続先"
         case .sqlAdjust: return "SQL"
         case .mhzAdjust: return "MHz"
         case .quickRecallList: return "クイックリコール"

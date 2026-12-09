@@ -273,6 +273,10 @@ enum PanelAction: Equatable {
     case importPack
     case importFont
     case toggleConnection
+    /// 機器の一覧で選んだ端末（識別子の文字列）へ接続する
+    case selectDevice(String)
+    /// 保存した接続先を消して、一覧から選び直す
+    case reselectDevice
     case toggleStreaming
     case toggleManualRecording
     case releaseDongleMode
@@ -323,6 +327,7 @@ final class ReceiverState: ObservableObject {
         case setValue
         case recordingsList
         case importFileList
+        case deviceList
         case sqlAdjust
         case mhzAdjust
         case quickRecallList
@@ -801,6 +806,10 @@ final class ReceiverState: ObservableObject {
             return importFiles.map {
                 ListRow(title: $0.name, detail: $0.detail)
             }
+        case .deviceList:
+            return devices.map {
+                ListRow(title: $0.title, detail: $0.detail)
+            }
         case .quickRecallList:
             return quickRecalls.keys.sorted().map { digit in
                 let recall = quickRecalls[digit]!
@@ -836,6 +845,8 @@ final class ReceiverState: ObservableObject {
             openScreen(.setItems)
         case .recordingsList, .importFileList:
             openScreen(.setItems)
+        case .deviceList:
+            openScreen(.receive)
         case .sqlAdjust:
             openScreen(sqlReturnToSetItems ? .setItems : .receive)
         case .mhzAdjust:
@@ -932,6 +943,12 @@ final class ReceiverState: ObservableObject {
             // 結果は通知で伝える (方式データとフォントデータの
             // 両方を続けて取り込めるように)。
             pendingAction = .importFile(importFiles[selectionIndex].name)
+        case .deviceList:
+            // 選んだ機器への接続を依頼する。接続の確認が
+            // 済むまで一覧の画面は残し、確認できたら画面側が
+            // 受信画面へ戻す。違う機器だった場合は一覧へ
+            // 戻ったまま、その旨が通知に出る。
+            pendingAction = .selectDevice(devices[selectionIndex].id)
         case .quickRecallList:
             let digits = quickRecalls.keys.sorted()
             applyQuickRecall(digits[selectionIndex])
@@ -1056,6 +1073,14 @@ final class ReceiverState: ObservableObject {
         var detail: String?
     }
     @Published var importFiles: [ImportFileRow] = []
+    /// 接続先の機器の一覧（1件分）。ReceiverView が BLE の
+    /// 発見結果を写して渡す（録音データの一覧と同じ作り）。
+    struct DeviceRow: Equatable {
+        var id: String
+        var title: String
+        var detail: String?
+    }
+    @Published var devices: [DeviceRow] = []
     /// 外部への依頼（ReceiverView が実行する）
     @Published private(set) var pendingAction: PanelAction?
     /// 実行結果など、状態行へ一時的に出す文言
@@ -1106,6 +1131,9 @@ final class ReceiverState: ObservableObject {
                 SettingsItem(title: "ドングル解除",
                              detail: nil,
                              action: .panel(.releaseDongleMode)),
+                SettingsItem(title: "接続先の選び直し",
+                             detail: nil,
+                             action: .panel(.reselectDevice)),
             ]
         case "方式データ":
             // 取り込みの主経路は、ピッカーを通らない「フォルダ
@@ -1181,6 +1209,22 @@ final class ReceiverState: ObservableObject {
     func consumeAction() -> PanelAction? {
         defer { pendingAction = nil }
         return pendingAction
+    }
+
+    /// 機器の一覧を開く。選択式スキャンの開始に合わせて
+    /// 画面側（ReceiverView）が呼ぶ。
+    func presentDeviceList() {
+        if screen != .deviceList {
+            openScreen(.deviceList)
+        }
+    }
+
+    /// 機器の一覧を閉じる。候補の接続が始まったときや
+    /// スキャンが止まったときに画面側が呼ぶ。
+    func dismissDeviceList() {
+        if screen == .deviceList {
+            openScreen(.receive)
+        }
     }
 
     func setNotice(_ text: String) {
