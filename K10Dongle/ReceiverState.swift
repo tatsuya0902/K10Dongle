@@ -103,13 +103,28 @@ enum MemoryPresets {
         return entries
     }()
 
+    /// 消防（STD-T61）の下り帯域まるごと。273.000000MHz から
+    /// 275.000000MHz までを 6.25kHz で刻み、両端を含む 321 件。
+    /// 表示名は周波数そのままにする（一覧で見分けがつく形）。
+    static let fire: [MemoryEntry] = {
+        var entries: [MemoryEntry] = []
+        for i in 0...320 {
+            let hz = 273_000_000.0 + Double(i) * 6_250
+            entries.append(MemoryEntry(
+                group: .fire, number: i + 1,
+                frequencyHz: hz, mode: .t61, stepHz: 6_250,
+                name: ReceiverState.frequencyText(hz)))
+        }
+        return entries
+    }()
+
     /// プリセットのグループのチャンネル一覧。
     /// ユーザーグループは利用者登録分が対象なので空を返す。
     static func channels(for group: MemoryGroup) -> [MemoryEntry] {
         switch group {
         case .digisimple: return digisimple
         case .tokusho: return tokusho
-        case .fire: return []
+        case .fire: return fire
         case .user: return []
         }
     }
