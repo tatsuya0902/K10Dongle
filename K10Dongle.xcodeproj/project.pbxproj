@@ -12,6 +12,7 @@
 		9ED2BEBD80859625D2BC0646 /* ReceiverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F0B5D32C195A6CB2EC7666F /* ReceiverView.swift */; };
 		BABDCF7190C90566AED8A627 /* SessionListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A88CAEBE0BEAB879EA9C4B /* SessionListView.swift */; };
 		A520AEE2E2EB160E7BC6BC54 /* BLEManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCF4AEA24DFF540B02BB0CC4 /* BLEManager.swift */; };
+		7A98C0E50000000000000002 /* BLEWriteQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0E50000000000000001 /* BLEWriteQueue.swift */; };
 		AF40191C4ED6D403633C4EFF /* SessionRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30D0D8A24F66559EA898090 /* SessionRecorder.swift */; };
 		79645B72902DC2B038670A4A /* ParameterPack.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EBEC0F6CE93C6D91133D38A /* ParameterPack.swift */; };
 		7A98C0E00000000000000002 /* DeviceFont.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0E00000000000000001 /* DeviceFont.swift */; };
@@ -55,6 +56,7 @@
 		1F0B5D32C195A6CB2EC7666F /* ReceiverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiverView.swift; sourceTree = "<group>"; };
 		C0A88CAEBE0BEAB879EA9C4B /* SessionListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionListView.swift; sourceTree = "<group>"; };
 		CCF4AEA24DFF540B02BB0CC4 /* BLEManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BLEManager.swift; sourceTree = "<group>"; };
+		7A98C0E50000000000000001 /* BLEWriteQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BLEWriteQueue.swift; sourceTree = "<group>"; };
 		F30D0D8A24F66559EA898090 /* SessionRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecorder.swift; sourceTree = "<group>"; };
 		1EBEC0F6CE93C6D91133D38A /* ParameterPack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParameterPack.swift; sourceTree = "<group>"; };
 		7A98C0E00000000000000001 /* DeviceFont.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceFont.swift; sourceTree = "<group>"; };
@@ -120,6 +122,7 @@
 				C0A88CAEBE0BEAB879EA9C4B /* SessionListView.swift */,
 				7A98C0E40000000000000001 /* SessionDetailView.swift */,
 				CCF4AEA24DFF540B02BB0CC4 /* BLEManager.swift */,
+				7A98C0E50000000000000001 /* BLEWriteQueue.swift */,
 				7A98C0E30000000000000001 /* SavedDeviceStore.swift */,
 				F30D0D8A24F66559EA898090 /* SessionRecorder.swift */,
 				1EBEC0F6CE93C6D91133D38A /* ParameterPack.swift */,
@@ -242,6 +245,7 @@
 				BABDCF7190C90566AED8A627 /* SessionListView.swift in Sources */,
 				7A98C0E40000000000000002 /* SessionDetailView.swift in Sources */,
 				A520AEE2E2EB160E7BC6BC54 /* BLEManager.swift in Sources */,
+				7A98C0E50000000000000002 /* BLEWriteQueue.swift in Sources */,
 				7A98C0E30000000000000002 /* SavedDeviceStore.swift in Sources */,
 				AF40191C4ED6D403633C4EFF /* SessionRecorder.swift in Sources */,
 				79645B72902DC2B038670A4A /* ParameterPack.swift in Sources */,

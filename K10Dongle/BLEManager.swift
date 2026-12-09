@@ -70,6 +70,14 @@ final class BLEManager: NSObject, ObservableObject {
     /// 選択式スキャンの実行中（候補の棄却でスキャンへ戻る間も
     /// 含む）。画面側はこの間、一覧を出す。
     @Published private(set) var selectionActive = false
+    /// 書き込みに失敗した累計回数（応答あり書き込みのエラー
+    /// 通知と、書けない特性への送信の分）。送信キューから
+    /// 落とした分は droppedWriteCount に分けて数える。
+    @Published private(set) var writeErrorCount: Int = 0
+    /// 直近の書き込みエラーの内容（記録用。画面には出さない）。
+    @Published private(set) var lastWriteError: String?
+    /// 送信キューが上限を超えて落としたフレームの累計数。
+    @Published private(set) var droppedWriteCount: Int = 0
 
     /// notify で届いたバイト列を受け取る先。ContentView が SessionRecorder をつなぐ。
     var onReceive: ((Data) -> Void)?
@@ -81,6 +89,8 @@ final class BLEManager: NSObject, ObservableObject {
     private var peripheral: CBPeripheral?
     private var writeCharacteristic: CBCharacteristic?
     private var readCharacteristic: CBCharacteristic?
+    /// 応答なし書き込みの送信キュー（BLEWriteQueue）。
+    private let writeQueue = BLEWriteQueue()
     private var rssiTimer: Timer?
     /// 発見した端末の実体（識別子→端末）。一覧で選ばれた
     /// 端末へ接続するために保持する。
@@ -189,11 +199,42 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     /// fff2 へ書き込む。本体への制御送信はこの関数を通す。
+    ///
+    /// 特性が応答なし書き込みに対応していれば応答なしで書く。
+    /// 応答ありは CoreBluetooth の中で1件ずつしか進まず、本体が
+    /// 流しで忙しくて応答が滞ると、後ろの制御（キープアライブや
+    /// ドングル解除）が電話から出ないまま詰まることが実機で
+    /// 確認できているため。応答なしの場合は送信キューへ入れて、
+    /// 相手が受け付けられる分だけ流す（残りは
+    /// peripheralIsReady(toSendWriteWithoutResponse:) で再開）。
+    /// 応答なしに対応していない特性だけ、従来どおり応答ありで書く。
     func write(_ data: Data) {
         guard let peripheral, let writeCharacteristic else { return }
-        let type: CBCharacteristicWriteType =
-            writeCharacteristic.properties.contains(.write) ? .withResponse : .withoutResponse
-        peripheral.writeValue(data, for: writeCharacteristic, type: type)
+        switch BLEWriteSelection.kind(
+            writeWithoutResponse: writeCharacteristic.properties
+                .contains(.writeWithoutResponse),
+            write: writeCharacteristic.properties.contains(.write)) {
+        case .withoutResponse:
+            droppedWriteCount += writeQueue.enqueue(data)
+            flushWriteQueue()
+        case .withResponse:
+            peripheral.writeValue(data, for: writeCharacteristic,
+                                  type: .withResponse)
+        case nil:
+            writeErrorCount += 1
+            lastWriteError = "書き込みに対応していない特性への送信"
+        }
+    }
+
+    /// 送信キューにたまったフレームを、相手が受け付けられる間
+    /// だけ先頭から流す。
+    private func flushWriteQueue() {
+        guard let peripheral, let writeCharacteristic else { return }
+        while peripheral.canSendWriteWithoutResponse,
+              let next = writeQueue.dequeue() {
+            peripheral.writeValue(next, for: writeCharacteristic,
+                                  type: .withoutResponse)
+        }
     }
 
     /// fff1 を読む。結果は delegate 経由で onRead へ渡す（必要になったら使う）。
@@ -233,6 +274,7 @@ final class BLEManager: NSObject, ObservableObject {
         peripheral = nil
         writeCharacteristic = nil
         readCharacteristic = nil
+        writeQueue.clear()
         restoringConnection = false
         endRSSIPolling()
     }
@@ -483,5 +525,23 @@ extension BLEManager: CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
         lastRSSI = RSSI.intValue
+    }
+
+    /// 応答なし書き込みの受け付けが再開したときに呼ばれる。
+    /// 送信キューに残っているフレームを古いものから流し直す。
+    func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        flushWriteQueue()
+    }
+
+    /// 応答あり書き込みの完了通知。エラーがあれば記録に残す。
+    /// 以前はこの delegate 自体を実装しておらず、書き込みの
+    /// 完了も失敗も見えていなかった。
+    func peripheral(_ peripheral: CBPeripheral,
+                    didWriteValueFor characteristic: CBCharacteristic,
+                    error: Error?) {
+        if let error {
+            writeErrorCount += 1
+            lastWriteError = error.localizedDescription
+        }
     }
 }
