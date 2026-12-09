@@ -221,6 +221,7 @@ final class StreamReceiver: ObservableObject {
                             payloadLength: frame.payload.count, rssi: rssi),
                         at: now, countersBefore: before)
                     appendToBuffer(item)
+                    openSegmentIfMonitorHeld(at: now)
                     writeItem(item)
                 }
                 changed = true
@@ -361,6 +362,7 @@ final class StreamReceiver: ObservableObject {
                                payloadLength: payloadLength, rssi: rssi),
             at: now, countersBefore: countersBefore)
         appendToBuffer(item)
+        openSegmentIfMonitorHeld(at: now)
 
         // 同期語の見張りと、ライブ再生への供給。どちらも、
         // 位置が連続している枠の列だけを渡し、飛びがある
@@ -508,9 +510,11 @@ final class StreamReceiver: ObservableObject {
     /// モニター（[MONI] 押し続け）の入り切り。受信画面の状態機械
     /// （ReceiverState.monitorHeld）から ContentView が写す。
     /// 待機中に押したら、同期語の一致を待たずにセッションを
-    /// 始める（スケルチ開放に相当する手動ホールド）。押している
-    /// 間は、一致が途絶えてもセッションを閉じない。離したら、
-    /// その時点から通常の閉じ条件（途絶えて一定時間）に戻る。
+    /// 始める（スケルチ開放に相当する手動ホールド）。ただし
+    /// バッファにデータが無いときは始めず、押し続けている間に
+    /// 最初の枠が届いた時点で始める。押している間は、一致が
+    /// 途絶えてもセッションを閉じない。離したら、その時点から
+    /// 通常の閉じ条件（途絶えて一定時間）に戻る。
     func setMonitorHold(_ held: Bool) {
         monitorHeld = held
         if held {
@@ -524,14 +528,25 @@ final class StreamReceiver: ObservableObject {
         }
     }
 
+    /// モニターを押し続けている間に枠が届いたら、その時点で
+    /// セッションを始める。押し始めにバッファが空で始められなかった
+    /// 場合でも、押している間の分が漏れないようにするため。
+    private func openSegmentIfMonitorHeld(at now: Date) {
+        guard monitorHeld, triggerArmed, !triggerInSegment else { return }
+        openSegment(hitAt: now)
+    }
+
     /// 同期語が一致したので、セッションを始める。開始位置は
     /// ヒット時刻からプリロール分さかのぼり、バッファの未書き込み
     /// 分を時刻順に書き込んでから、ライブの書き込みへつなぐ。
+    /// 再生する分が無い（未接続でバッファが空のときにモニターを
+    /// 押した場合など）は、データの無いセッションを作らない。
     private func openSegment(hitAt: Date) {
         guard let recorder, !recorder.isRecording,
               let info = triggerSessionProvider?() else { return }
         let cutoff = hitAt.addingTimeInterval(-triggerPreRoll)
         let replay = buffer.filter { $0.at >= cutoff && !$0.written }
+        guard !replay.isEmpty else { return }
         do {
             try recorder.start(
                 modeName: info.modeName,

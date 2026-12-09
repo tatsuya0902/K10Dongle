@@ -19,6 +19,9 @@ import Foundation
 /// 保存の種別（recordKind）は meta.json と summary.json に残す。
 /// "manual" は使う人が保存開始を押したもの、"signal" は信号
 /// トリガー保存で自動で始まったもの。
+///
+/// データが何も書かれないまま停止したセッション（枠 0 件・
+/// 輸送層のバイト列 0 バイト）は、フォルダごと削除して残さない。
 final class SessionRecorder: ObservableObject {
     static let formatVersion = 1
 
@@ -38,6 +41,10 @@ final class SessionRecorder: ObservableObject {
     var streamSummaryProvider: (() -> [String: Any]?)?
 
     private var sessionDirectory: URL?
+    /// このセッションに書き込んだ枠の数（種別 728 の枠と、それ以外の
+    /// 枠の合計）。停止時に、データが何も書かれなかったセッションを
+    /// 見分けるために数える。
+    private var writtenFrameCount = 0
     private var streamHandle: FileHandle?
     private var chunksHandle: FileHandle?
     private var framesHandle: FileHandle?
@@ -113,6 +120,7 @@ final class SessionRecorder: ObservableObject {
         sessionDirectory = dir
         startedAt = Date()
         recordedByteCount = 0
+        writtenFrameCount = 0
         currentSessionName = name
         currentRecordKind = recordKind
         isRecording = true
@@ -120,6 +128,10 @@ final class SessionRecorder: ObservableObject {
 
     func stop() {
         guard isRecording else { return }
+        let closingDirectory = sessionDirectory
+        // 枠も輸送層のバイト列も何も書かれなかったセッション
+        // （meta.json だけの空のもの）は、閉じるときに残さない。
+        let wroteNothing = writtenFrameCount == 0 && recordedByteCount == 0
         // 欠け集計は、フォルダを閉じる前に summary.json として残す。
         // 保存の種別も集計側に混ぜておく。
         if let provider = streamSummaryProvider, var summary = provider(),
@@ -146,6 +158,9 @@ final class SessionRecorder: ObservableObject {
         currentSessionName = nil
         currentRecordKind = "manual"
         isRecording = false
+        if wroteNothing, let closingDirectory {
+            try? FileManager.default.removeItem(at: closingDirectory)
+        }
     }
 
     // MARK: - 追記
@@ -189,6 +204,7 @@ final class SessionRecorder: ObservableObject {
                            symbolCount: Int?, crc: String, payloadLength: Int,
                            rssi: Int?, at date: Date = Date()) {
         guard isRecording, let streamFramesHandle, let startedAt else { return }
+        writtenFrameCount += 1
         var line: [String: Any] = [
             "tMs": Int(date.timeIntervalSince(startedAt) * 1000),
             "crc": crc,
@@ -230,6 +246,7 @@ final class SessionRecorder: ObservableObject {
                             payloadLength: Int, rssi: Int?,
                             at date: Date = Date()) {
         guard isRecording, let controlFramesHandle, let startedAt else { return }
+        writtenFrameCount += 1
         var line: [String: Any] = [
             "tMs": Int(date.timeIntervalSince(startedAt) * 1000),
             "type": Int(type),
