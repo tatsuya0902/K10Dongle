@@ -471,6 +471,16 @@ final class ReceiverState: ObservableObject {
         packDisplayName = displayName
     }
 
+    /// 接続時に本体から読み取れた現在の周波数を、表示へ
+    /// 反映する。本体の現用レコード（いま表示している側）の
+    /// 値なので、VFO モードとして表示し、読み取れた値を
+    /// アプリ側の保持値より優先する。本体へ送り返す依頼
+    /// （onFrequencyChangeRequested）は出さない。
+    func applyDeviceFrequency(_ hz: Double) {
+        operatingMode = .vfo
+        vfoFrequencyHz = hz
+    }
+
     // MARK: - ステップの候補
 
     /// ステップの候補（表示名と Hz）。実機の一覧に倣う。

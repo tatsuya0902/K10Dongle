@@ -46,6 +46,14 @@ import Foundation
 ///   （本体側の実測では、701 が途中で止まった回でも後続の制御は
 ///   効いた。700 を送ること自体が要点の可能性があるため、待ちは
 ///   開始の必須条件にしない）。接続のたびに同じ手順を繰り返す
+/// - ハンドシェイクの次に、開始手順の前に、本体の現状
+///   （いま表示している側の現在の周波数）を種別720の読み取りで
+///   取得する。現用レコードへのポインタ（0x20000184）を読み、
+///   その先のレコード +0x40 の周波数欄を読む2往復。読み取れた
+///   値は onDeviceFrequency で表示側へ渡し、そちらを正とする。
+///   1往復ごとに制限時間を設け、失敗・時間切れのときは従来の
+///   表示（アプリ側の保持値）のまま開始へ進み、失敗は
+///   onStateSyncFailed で知らせる
 /// - 重要な制御のうち冪等な2つ（動作6＝ドングル解除と
 ///   動作7＝周波数切り替え）は、初回送信に加えて間隔をあけた
 ///   再送を2回まで行う（ControlRetrier が予定を管理する）。
@@ -125,6 +133,40 @@ final class StreamController: ObservableObject {
     private let retrier = ControlRetrier()
     private var retryTimer: Timer?
 
+    /// 現状読み取り（種別720）の制限時間（1往復ごと、秒）。
+    /// 2往復あるので、応答が全く無い場合でも開始はこの
+    /// 2倍までしか遅れない。
+    static let stateSyncTimeout: TimeInterval = 1.0
+    /// 現状読み取りの途中かどうか。ハンドシェイクの完了から、
+    /// 読み取りが終わるか失敗するまでの間だけ立つ。
+    @Published private(set) var stateSyncPending = false
+    /// 直近に読み取れた本体の現在の周波数（Hz）。
+    @Published private(set) var deviceFrequencyHz: Double?
+    /// 本体の現状が読み取れているかどうか。読み取りに失敗した
+    /// 接続では false のままで、その間は表示がアプリ側の
+    /// 保持値であることが分かるようにするための材料。
+    @Published private(set) var deviceStateSynced = false
+    /// 現状が読み取れたときに呼ばれる。ContentView が
+    /// ReceiverState の表示へつなぐ。
+    var onDeviceFrequency: ((Double) -> Void)?
+    /// 現状読み取りが失敗したときに呼ばれる。ContentView が
+    /// 通知へつなぐ。
+    var onStateSyncFailed: (() -> Void)?
+
+    /// 現状読み取りの段階（ポインタ→周波数の順）。
+    private enum StateSyncStep { case pointer, frequency }
+    private var stateSyncStep: StateSyncStep = .pointer
+    private var stateSyncTimer: Timer?
+    /// 現状読み取りの世代。接続のたびに進め、古い接続の
+    /// 待ちのタイマーが新しい接続の読み取りを終わらせない
+    /// ようにする（ハンドシェイクの世代と同じ作り）。
+    private var stateSyncGeneration = 0
+    /// 読み取り要求に付けるセッション用の magic（接続ごとに
+    /// 乱数で決める。既存クライアントと同じ作法）。
+    private var stateSyncMagic: UInt32 = 0
+    /// 周波数欄の読み取り先（現用レコード＋0x40）。
+    private var stateSyncFrequencyAddress: UInt32 = 0
+
     // MARK: - 操作
 
     func startStreaming() {
@@ -138,7 +180,9 @@ final class StreamController: ObservableObject {
     func stopStreaming() {
         // ハンドシェイクの返事待ちの間に止められたら、待ちの
         // 後に開始手順が進んでしまわないよう待ちを取り消す。
+        // 現状読み取りの途中で止められた場合も同じ。
         cancelHandshake()
+        cancelStateSync()
         wantsStreaming = false
         retuneRestartPending = false
         autoRestartTimes.removeAll()
@@ -156,8 +200,9 @@ final class StreamController: ObservableObject {
     /// 手順」の順で送り直す（開始手順の中で合図の武装と
     /// モードの送り直しも行われる）。合図のタイマーは張った
     /// ままにし、開始手順の中で武装し直される。
-    /// 本体は BandOf で判定できない周波数を無視する。表示は
-    /// アプリの状態を出す前提で、本体の読み戻しは行わない。
+    /// 本体は BandOf で判定できない周波数を無視する。同調の
+    /// たびの読み戻しは行わない（接続時の現状読み取りは、
+    /// 開始手順の前に別に行う）。
     func applyFrequency(_ frequencyHz: Double) {
         guard isConnected else { return }
         if wantsStreaming {
@@ -213,6 +258,7 @@ final class StreamController: ObservableObject {
     func handleDisconnected() {
         isConnected = false
         cancelHandshake()
+        cancelStateSync()
         cancelRetries()
         retuneRestartPending = false
         autoRestartTimes.removeAll()
@@ -246,14 +292,15 @@ final class StreamController: ObservableObject {
         finishHandshake(generation: handshakeGeneration)
     }
 
-    /// ハンドシェイクの待ちを終えて開始手順へ進む。世代が
-    /// 合わない呼び出し（古い接続のタイマー）は無視する。
+    /// ハンドシェイクの待ちを終えて、現状読み取りへ進む
+    /// （開始手順は読み取りの後）。世代が合わない呼び出し
+    /// （古い接続のタイマー）は無視する。
     private func finishHandshake(generation: Int) {
         guard handshakePending, generation == handshakeGeneration else { return }
         handshakePending = false
         handshakeTimer?.invalidate()
         handshakeTimer = nil
-        startStreaming()
+        beginStateSync()
     }
 
     /// ハンドシェイクの待ちを取り消す（開始へは進まない）。
@@ -263,6 +310,111 @@ final class StreamController: ObservableObject {
         handshakePending = false
         handshakeTimer?.invalidate()
         handshakeTimer = nil
+    }
+
+    // MARK: - 現状読み取り
+
+    /// 現状読み取りを始める。まず現用レコードへのポインタ
+    /// （0x20000184）を種別720で読み、応答が来たらその先の
+    /// レコード +0x40 の周波数欄を読む。
+    private func beginStateSync() {
+        stateSyncGeneration += 1
+        let generation = stateSyncGeneration
+        stateSyncPending = true
+        deviceStateSynced = false
+        stateSyncStep = .pointer
+        stateSyncMagic = UInt32.random(in: 0...0x7FFF_FFFF)
+        sendPayload?(DongleProtocol.readMemoryPayload(
+            address: DongleProtocol.currentRecordPointerAddress,
+            length: 4, magic: stateSyncMagic))
+        armStateSyncTimer(generation: generation)
+    }
+
+    /// 種別720の応答ペイロードを受け取る。StreamReceiver が
+    /// 振り分ける。読み取り中でないとき（開始済み・切断後）は
+    /// 何もしない。アドレスや長さが合わない応答は、読み取りの
+    /// 応答ではないもの（種別719への応答など）として無視し、
+    /// 制限時間の判定に任せる。
+    func handleMemoryReadResponse(payload: Data) {
+        guard stateSyncPending else { return }
+        switch stateSyncStep {
+        case .pointer:
+            guard let data = DongleProtocol.parseReadMemoryResponse(
+                    payload,
+                    address: DongleProtocol.currentRecordPointerAddress,
+                    length: 4) else { return }
+            let pointer = [UInt8](data).u32LE(at: 0)
+            // ポインタは RAM の範囲内だけを相手にする。
+            // 範囲外は読み違いとして、その場で失敗にする。
+            guard (0x2000_0000..<0x2001_0000).contains(pointer) else {
+                failStateSync(generation: stateSyncGeneration)
+                return
+            }
+            stateSyncFrequencyAddress =
+                pointer + DongleProtocol.recordFrequencyOffset
+            stateSyncStep = .frequency
+            sendPayload?(DongleProtocol.readMemoryPayload(
+                address: stateSyncFrequencyAddress,
+                length: 4, magic: stateSyncMagic))
+            armStateSyncTimer(generation: stateSyncGeneration)
+        case .frequency:
+            guard let data = DongleProtocol.parseReadMemoryResponse(
+                    payload,
+                    address: stateSyncFrequencyAddress,
+                    length: 4) else { return }
+            let units = [UInt8](data).u32LE(at: 0)
+            guard let hz = DongleProtocol.frequencyHz(
+                fromUnits: units) else {
+                failStateSync(generation: stateSyncGeneration)
+                return
+            }
+            completeStateSync(frequencyHz: hz)
+        }
+    }
+
+    /// 読み取りが終わったので、値を表示側へ渡して開始手順へ
+    /// 進む。
+    private func completeStateSync(frequencyHz: Double) {
+        stateSyncPending = false
+        stateSyncTimer?.invalidate()
+        stateSyncTimer = nil
+        deviceFrequencyHz = frequencyHz
+        deviceStateSynced = true
+        onDeviceFrequency?(frequencyHz)
+        startStreaming()
+    }
+
+    /// 読み取りの失敗（制限時間切れ、範囲外の値）。従来の
+    /// 表示（アプリ側の保持値）のまま開始へ進み、失敗は
+    /// 通知で知らせる。世代が合わない呼び出しは無視する。
+    private func failStateSync(generation: Int) {
+        guard stateSyncPending,
+              generation == stateSyncGeneration else { return }
+        stateSyncPending = false
+        stateSyncTimer?.invalidate()
+        stateSyncTimer = nil
+        deviceStateSynced = false
+        onStateSyncFailed?()
+        startStreaming()
+    }
+
+    /// 現状読み取りを取り消す（開始へは進まない）。切断と
+    /// 手動停止で使う。
+    private func cancelStateSync() {
+        stateSyncGeneration += 1
+        stateSyncPending = false
+        stateSyncTimer?.invalidate()
+        stateSyncTimer = nil
+    }
+
+    /// 1往復ごとの制限時間のタイマーを張り直す。
+    private func armStateSyncTimer(generation: Int) {
+        stateSyncTimer?.invalidate()
+        stateSyncTimer = Timer.scheduledTimer(
+            withTimeInterval: Self.stateSyncTimeout, repeats: false
+        ) { [weak self] _ in
+            self?.failStateSync(generation: generation)
+        }
     }
 
     // MARK: - 応答の処理

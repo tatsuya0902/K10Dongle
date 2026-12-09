@@ -11,6 +11,8 @@ import Foundation
 ///   CRC 不一致の数には混ぜない
 /// - 種別701はハンドシェイクへの返事として StreamController へ
 ///   渡し、記録にも残す。723の応答処理には混ぜない
+/// - 種別720は現状読み取り（メモリ読み取り）への応答として
+///   StreamController へ渡し、記録にも残す
 /// - 種別 728 は欠けの集計をし、セッション保存へ
 ///   （stream_frames.jsonl と frames.jsonl）書き出す。CRC 不一致で
 ///   捨てるのはこの種別の枠だけを数える
@@ -66,6 +68,9 @@ final class StreamReceiver: ObservableObject {
     /// 種別701（ハンドシェイクへの返事）の渡し先。ContentView が
     /// StreamController へつなぐ。723の応答処理とは分けてある。
     var onHandshakeResponse: (() -> Void)?
+    /// 種別720（現状読み取りへの応答）の渡し先。ContentView が
+    /// StreamController へつなぐ。
+    var onMemoryReadResponse: ((Data) -> Void)?
     /// 受信のたびの通知先。ContentView が StreamController の
     /// 受信駆動の合図（noteReceivedActivity）へつなぐ。
     var onReceiveActivity: (() -> Void)?
@@ -247,6 +252,19 @@ final class StreamReceiver: ObservableObject {
                 let item = BufferedItem(
                     kind: .controlFrame(
                         type: DongleProtocol.handshakeResponseType, flag: nil,
+                        crc: frame.crcFieldWasFFFF ? "ffff" : "ok",
+                        payloadLength: frame.payload.count, rssi: rssi),
+                    at: now, countersBefore: nil)
+                appendToBuffer(item)
+                writeItem(item)
+                changed = true
+            case DongleProtocol.readMemoryType:
+                // 現状読み取り（種別720）への応答。StreamController
+                // の読み取り手順へ渡す。記録にも残す。
+                onMemoryReadResponse?(frame.payload)
+                let item = BufferedItem(
+                    kind: .controlFrame(
+                        type: DongleProtocol.readMemoryType, flag: nil,
                         crc: frame.crcFieldWasFFFF ? "ffff" : "ok",
                         payloadLength: frame.payload.count, rssi: rssi),
                     at: now, countersBefore: nil)

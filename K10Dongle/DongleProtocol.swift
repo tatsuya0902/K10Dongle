@@ -86,6 +86,71 @@ enum DongleProtocol {
         return payload
     }
 
+    // MARK: - 種別720（メモリ読み取り）
+
+    /// 種別720: RAM の読み取り。要求と応答の並びは既存
+    /// クライアント（kongo-tools/ble_step2_read720.py、
+    /// watch_live.py の read720）で裏が取れていて、BLE でも
+    /// 通る（DONGLE-BLE-STEP2-RESULT.md。種別700なしでも
+    /// 処理された）。
+    static let readMemoryType: UInt16 = 720
+
+    /// 現用レコードへのポインタが置かれているアドレス。
+    /// キーパッド確定や動作7・動作9が対象にする「いま表示
+    /// している側」のレコードは、このポインタが指す先にある
+    /// （FREQ-CONTROL-RESULT.md、DONGLE-IMAGE17-RESULT.md）。
+    static let currentRecordPointerAddress: UInt32 = 0x20000184
+
+    /// 現用レコードの中で現在周波数（10Hz 単位の u32）が
+    /// 置かれているオフセット。キーパッド確定と動作7は
+    /// +0x40 と +0x4C の両方へ同じ値を書く
+    /// （FREQ-CONTROL-RESULT.md）。
+    static let recordFrequencyOffset: UInt32 = 0x40
+
+    /// 種別720の要求ペイロード（16バイト）。並びは、種別＋
+    /// サイズ12＋アドレス u32le＋長さ u16le＋0（u16le）＋
+    /// セッション用の magic u32le。
+    static func readMemoryPayload(address: UInt32, length: UInt16,
+                                  magic: UInt32) -> Data {
+        var payload = Data()
+        payload.appendLE(readMemoryType)
+        payload.appendLE(UInt16(12))
+        payload.appendLE(address)
+        payload.appendLE(length)
+        payload.appendLE(UInt16(0))
+        payload.appendLE(magic)
+        return payload
+    }
+
+    /// 種別720の応答ペイロードを検証して、データ部分を
+    /// 取り出す。応答の並びは、種別＋サイズ＋アドレス
+    /// u32le（+4）＋長さ u32le（+8）＋データ（+12〜）。
+    /// アドレスと長さが要求と一致しない応答は受け付けない
+    /// （種別719への応答は種別欄が720で返るため、この照合で
+    /// 弾く）。
+    static func parseReadMemoryResponse(_ payload: Data,
+                                        address: UInt32,
+                                        length: Int) -> Data? {
+        let bytes = [UInt8](payload)
+        guard bytes.count >= 12 + length,
+              bytes.u16LE(at: 0) == readMemoryType,
+              bytes.u32LE(at: 4) == address,
+              bytes.u32LE(at: 8) == UInt32(length) else { return nil }
+        return Data(bytes[12..<(12 + length)])
+    }
+
+    /// レコードの周波数欄（10Hz 単位）から Hz へ直す。
+    /// 本体が同調できる範囲（BK4829 の範囲。ReceiverState の
+    /// isReceivable と同じ）の外は、読み違いとして nil を返す。
+    static func frequencyHz(fromUnits units: UInt32) -> Double? {
+        let hz = Double(units) * 10
+        guard (18_000_000...580_000_000).contains(hz)
+            || (760_000_000...1_160_000_000).contains(hz) else {
+            return nil
+        }
+        return hz
+    }
+
     // MARK: - 種別723（取り込み制御）
 
     /// 723 の要求ペイロード。動作バイトは watch_live.py の cap723 と

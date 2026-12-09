@@ -30,6 +30,20 @@ struct ContentView: View {
                 streamReceiver.onHandshakeResponse = {
                     streamController.handleHandshakeResponse()
                 }
+                streamReceiver.onMemoryReadResponse = { payload in
+                    streamController.handleMemoryReadResponse(payload: payload)
+                }
+                // 接続時に読み取れた本体の現在の周波数は、表示へ
+                // 反映してそちらを正とする。読み取れなかった
+                // ときは、表示がアプリ側の保持値であることが
+                // 分かるよう通知に出す。
+                streamController.onDeviceFrequency = { frequencyHz in
+                    receiverState.applyDeviceFrequency(frequencyHz)
+                }
+                streamController.onStateSyncFailed = {
+                    receiverState.setNotice(
+                        "本体の現状を読み取れませんでした（表示はアプリの保持値です）")
+                }
                 streamReceiver.onReceiveActivity = {
                     streamController.noteReceivedActivity()
                 }
