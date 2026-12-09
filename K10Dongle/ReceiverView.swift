@@ -4,8 +4,9 @@ import UniformTypeIdentifiers
 /// DJ-X100 の前面パネルに倣ったメイン画面。
 ///
 /// 配置は、画面の上寄りに表示部（LCD 320×240 の再現）と
-/// 4列×4行のキー部を置き、その下にダイヤルボタン（左右独立）、
-/// 画面の下に MONI と FUNC の幅広ボタンを横並びで置く。
+/// 4列×4行のキー部を置き、その下にダイヤルボタン（左右独立）
+/// と低群/高群ボタンの行、画面の下に MONI と FUNC の幅広
+/// ボタンを横並びで置く。
 /// 周波数の変更はテンキーの直接入力、メモリー呼び出し、
 /// ダイヤルボタンでのステップ移動。調整画面（スケルチ、1MHz、
 /// メモリー番号）での値の増減はダイヤルボタンと数字キー
@@ -239,10 +240,16 @@ struct ReceiverView: View {
 
     // MARK: - 下の操作子（ダイヤルボタン、MONI、FUNC）
 
-    /// ダイヤルボタン。MONI・FUNC の行の上に置く、左右独立した
-    /// 2つのボタン。左が反時計回り（下げる）、右が時計回り
-    /// （上げる）で、働きは ReceiverState.dial が持つ。
-    /// 短押しで1クリック分、長押しで5クリック分を送る。
+    /// ダイヤルボタンと低群/高群ボタン。MONI・FUNC の行の
+    /// 上に置く。ダイヤルボタンは左右独立した2つで、左が
+    /// 反時計回り（下げる）、右が時計回り（上げる）。働きは
+    /// ReceiverState.dial が持つ。短押しで1クリック分、
+    /// 長押しで5クリック分を送る。
+    /// 低群/高群ボタンは、ペアが決まる周波数にいるときだけ
+    /// 効き、ペアが無いときは薄く出して押せない見た目にする
+    /// （押しても動かないキーを置かない原則）。置き場所は、
+    /// キー部の空き（右下）は SCAN 用に空けてあるため使わず、
+    /// 同調まわりの操作子が集まるこの行に置いた。
     private var dialButtonRow: some View {
         HStack(spacing: 8) {
             PanelKey(
@@ -260,6 +267,14 @@ struct ReceiverView: View {
                 background: keyBackground,
                 onTap: { receiverState.dial(1) },
                 onLongPress: { receiverState.dial(5) }
+            )
+            PanelKey(
+                title: "⇅",
+                subtitle: "低群/高群",
+                height: 54,
+                background: keyBackground,
+                isDimmed: !receiverState.pairAvailable,
+                onTap: { receiverState.pressPairFlip() }
             )
         }
     }
@@ -1309,6 +1324,9 @@ private struct PanelKey: View {
     var height: CGFloat = 54
     var background: Color = Color(red: 0.16, green: 0.16, blue: 0.18)
     var isActive: Bool = false
+    /// 効かない状態。薄く出し、押しても何も起きない
+    /// （低群/高群ボタンで、ペアが無い周波数にいるとき）。
+    var isDimmed: Bool = false
     var onTap: (() -> Void)? = nil
     var onLongPress: (() -> Void)? = nil
     var onPressDown: (() -> Void)? = nil
@@ -1335,8 +1353,9 @@ private struct PanelKey: View {
         .frame(height: height)
         .background(
             (isActive ? Color(red: 0.16, green: 0.36, blue: 0.55) : background)
-                .opacity(pressed ? 0.55 : 1),
+                .opacity(pressed && !isDimmed ? 0.55 : 1),
             in: RoundedRectangle(cornerRadius: 10))
+        .opacity(isDimmed ? 0.35 : 1)
         .contentShape(RoundedRectangle(cornerRadius: 10))
         .gesture(
             DragGesture(minimumDistance: 0)
@@ -1344,7 +1363,7 @@ private struct PanelKey: View {
                     if !pressed {
                         pressed = true
                         pressStartedAt = Date()
-                        onPressDown?()
+                        if !isDimmed { onPressDown?() }
                     }
                 }
                 .onEnded { _ in
@@ -1353,6 +1372,7 @@ private struct PanelKey: View {
                         Date().timeIntervalSince($0)
                     } ?? 0
                     pressStartedAt = nil
+                    if isDimmed { return }
                     onPressUp?()
                     if duration >= 0.6, let onLongPress {
                         onLongPress()

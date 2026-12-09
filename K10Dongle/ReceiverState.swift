@@ -161,6 +161,100 @@ enum MemoryPresets {
     }
 }
 
+/// 低群・高群のペア判定。基地局側と移動局側のように、間隔が
+/// 決まっている周波数の組について、片方から相方を一意に
+/// 求める。ペアが決まらない周波数では nil を返し、その場合は
+/// 切り替えボタンも効かない。
+/// 判定は整数 Hz で行う（浮動小数の誤差で格子から外れない
+/// ようにするため）。
+enum FrequencyPairing {
+    struct Pair: Equatable {
+        /// 相方の周波数（Hz）
+        var partnerHz: Double
+        /// true はアナログの経路（流し停止→ドングル解除→
+        /// 同調）で切り替える組、false はデジタルの経路
+        /// （周波数と方式の反映）で切り替える組。
+        var isAnalog: Bool
+        /// デジタルの組で合わせる方式。アナログの組では nil。
+        var digitalMode: StreamMode?
+    }
+
+    /// 国際VHF（船舶）のデュプレックスチャンネル。
+    /// 出典: ITU 無線通信規則 Appendix 18 のチャンネル表。
+    /// 船側と海岸側で周波数が分かれているチャンネルだけを
+    /// 入れる（シンプレックスのチャンネルは相方が無い）。
+    /// 間隔は 4.6MHz で、低い側が船側、高い側が海岸側。
+    private static let marineDuplexChannels: Set<Int> = [
+        1, 2, 3, 4, 5, 7, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+        27, 28, 60, 61, 62, 63, 64, 65, 66, 78, 79, 80, 81, 82,
+        83, 84, 85, 86, 87, 88,
+    ]
+
+    /// 国際VHF の格子（船側 156.025MHz 起点、海岸側
+    /// 160.625MHz 起点、どちらも 25kHz 刻みで 60 系と
+    /// 1 系が交互に並ぶ）からチャンネル番号を求める。
+    /// 格子に乗らなければ nil。
+    private static func marineChannel(_ hz: Int, base: Int) -> Int? {
+        let offset = hz - base
+        guard offset >= 0, offset <= 56 * 25_000,
+              offset % 25_000 == 0 else { return nil }
+        let k = offset / 25_000
+        return k % 2 == 0 ? 60 + k / 2 : 1 + (k - 1) / 2
+    }
+
+    static func pair(for frequencyHz: Double) -> Pair? {
+        let hz = Int(frequencyHz.rounded())
+
+        // 消防（STD-T61）: 下り 273〜275MHz と上り
+        // 264〜266MHz の組、間隔 9MHz。チャンネルプランの
+        // 6.25kHz の格子に乗る周波数だけを対象にする。
+        // 出典: サーベイの窓の実測（下り中心 274.56875MHz／
+        // 上り中心 265.56875MHz で間隔 9MHz）。
+        if (273_000_000...275_000_000).contains(hz),
+           (hz - 273_000_000) % 6_250 == 0 {
+            return Pair(partnerHz: Double(hz - 9_000_000),
+                        isAnalog: false, digitalMode: .t61)
+        }
+        if (264_000_000...266_000_000).contains(hz),
+           (hz - 264_000_000) % 6_250 == 0 {
+            return Pair(partnerHz: Double(hz + 9_000_000),
+                        isAnalog: false, digitalMode: .t61)
+        }
+
+        // 国際VHF（船舶）: デュプレックスの組、間隔 4.6MHz。
+        // IC-R30 プリセットの抽出データでは全件シンプレックス
+        // 扱い（オフセット 0）だったため、組は上記の規格表で
+        // 決める。船側（低い側）からも海岸側（高い側）からも
+        // 相方が求まる。
+        if let channel = marineChannel(hz, base: 156_025_000),
+           marineDuplexChannels.contains(channel) {
+            return Pair(partnerHz: Double(hz + 4_600_000),
+                        isAnalog: true, digitalMode: nil)
+        }
+        if let channel = marineChannel(hz, base: 160_625_000),
+           marineDuplexChannels.contains(channel) {
+            return Pair(partnerHz: Double(hz - 4_600_000),
+                        isAnalog: true, digitalMode: nil)
+        }
+
+        // アマチュア無線レピータ（430 帯）: 434.000〜
+        // 434.990MHz と 439.000〜439.990MHz の組、間隔
+        // 5MHz。出典: IC-R30 プリセットの抽出データ
+        // （430 帯の全件に 5MHz のオフセットがあり、並びも
+        // この2つの帯に収まっていた）。
+        if (434_000_000..<435_000_000).contains(hz) {
+            return Pair(partnerHz: Double(hz + 5_000_000),
+                        isAnalog: true, digitalMode: nil)
+        }
+        if (439_000_000..<440_000_000).contains(hz) {
+            return Pair(partnerHz: Double(hz - 5_000_000),
+                        isAnalog: true, digitalMode: nil)
+        }
+
+        return nil
+    }
+}
+
 /// クイックリコール1件（数字キー 1〜9 への受信状態の登録）。
 struct QuickRecall: Codable, Equatable {
     var frequencyHz: Double
@@ -568,6 +662,48 @@ final class ReceiverState: ObservableObject {
             let index = currentPresetIndex
                 .flatMap { list.indices.contains($0) ? $0 : nil } ?? 0
             recallPreset(group: memoryGroup, index: index)
+        }
+    }
+
+    // MARK: - 低群・高群の切り替え
+
+    /// 現在の周波数のペア（低群・高群の相方）。ペアが決まら
+    /// ない周波数では nil で、切り替えボタンは効かない
+    /// （画面側は薄く出す）。
+    var currentPair: FrequencyPairing.Pair? {
+        FrequencyPairing.pair(for: frequencyHz)
+    }
+
+    /// 低群・高群の切り替えボタンが効くかどうか。
+    var pairAvailable: Bool { currentPair != nil }
+
+    /// 低群・高群のワンタッチ切り替え。相方の周波数へ移る。
+    /// もう一度押すと元の周波数へ戻る（判定が対称なため）。
+    /// 切り替え後は VFO モードになる。メモリーの一覧には
+    /// 相方が入っていない組が多い（国際VHF の海岸側、
+    /// 消防の上りなど）ためで、ステップは呼び出し中の
+    /// ものを引き継ぐ。経路は組の種類で分ける: デジタル
+    /// （消防）は従来の呼び出しと同じく周波数と方式の
+    /// 反映、アナログ（国際VHF、レピータ）はアナログの
+    /// 呼び出しと同じく専用の依頼へ回す。
+    func pressPairFlip() {
+        guard !keyLocked, screen == .receive,
+              !isEnteringFrequency else { return }
+        guard let pair = currentPair else { return }
+        let step = effectiveStepHz
+        operatingMode = .vfo
+        currentChannelNumber = nil
+        currentPresetIndex = nil
+        memoryStepOverride = nil
+        vfoFrequencyHz = pair.partnerHz
+        stepHz = step
+        if pair.isAnalog {
+            onAnalogChannelRequested?(pair.partnerHz)
+        } else {
+            onFrequencyChangeRequested?(pair.partnerHz)
+            if let mode = pair.digitalMode, mode != selectedMode {
+                onStreamModeRequested?(mode)
+            }
         }
     }
 
