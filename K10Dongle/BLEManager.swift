@@ -108,6 +108,13 @@ final class BLEManager: NSObject, ObservableObject {
     /// 制御フレーム専用の送信キュー（BLEControlWriteQueue）。
     /// 応答あり書き込みを1件ずつ順番に送るために使う。
     private let controlQueue = BLEControlWriteQueue()
+    /// 制御書き込みの応答待ちの制限時間（秒）。この時間内に
+    /// didWriteValueFor が戻らなければ、書き込みが失敗した
+    /// ものとして専用キュー側の送り直しへ進める。完了が
+    /// 戻らない1件で、後ろの制御全部が止まり続ける形を
+    /// なくすため（0.53 の回帰対策）。
+    static let controlWriteTimeout: TimeInterval = 3.0
+    private var controlWriteTimer: Timer?
     private var rssiTimer: Timer?
     /// 発見した端末の実体（識別子→端末）。一覧で選ばれた
     /// 端末へ接続するために保持する。
@@ -230,9 +237,11 @@ final class BLEManager: NSObject, ObservableObject {
         SavedDeviceStore.load() != nil
     }
 
-    /// fff2 へ制御フレームを書き込む。生存の合図（動作 0xFF）
-    /// 以外の送信（種別723の制御、種別700、種別720）は
-    /// この関数を通す。
+    /// fff2 へ制御フレームを書き込む。種別723の制御は
+    /// この関数を通す。生存の合図（動作 0xFF）と、接続
+    /// 確立までの送信（種別700、種別720）は従来の write
+    /// から出す（接続確立をこの経路の完了待ちに依存させ
+    /// ないため。0.53 の回帰対策）。
     ///
     /// 送り方は、同じ iPhone の nRF Connect から応答あり
     /// 書き込みで送った動作7の枠が本体に届いた実証
@@ -267,12 +276,25 @@ final class BLEManager: NSObject, ObservableObject {
 
     /// 制御専用キューから次のフレームを取り出して、応答あり
     /// 書き込みで送る。応答待ちの間は beginNext が nil を
-    /// 返すため、同時に2件は出ない。
+    /// 返すため、同時に2件は出ない。実際に送ったら、応答
+    /// 待ちの制限時間のタイマーを張る（送らなかったときは
+    /// 張り直さない。応答待ちの期限は最初の送信からのもの）。
     private func pumpControlQueue() {
         guard let peripheral, let writeCharacteristic else { return }
         guard let next = controlQueue.beginNext() else { return }
         peripheral.writeValue(next, for: writeCharacteristic,
                               type: .withResponse)
+        controlWriteTimer?.invalidate()
+        controlWriteTimer = Timer.scheduledTimer(
+            withTimeInterval: Self.controlWriteTimeout, repeats: false
+        ) { [weak self] _ in
+            guard let self else { return }
+            // 制限時間内に完了が戻らなかった。失敗として
+            // 扱い、専用キューの送り直し（上限あり）へ進めて
+            // 次を出す。
+            self.controlQueue.failInFlight()
+            self.pumpControlQueue()
+        }
     }
 
     /// fff2 へ書き込む。生存の合図（種別723の動作 0xFF）の
@@ -354,6 +376,8 @@ final class BLEManager: NSObject, ObservableObject {
         readCharacteristic = nil
         writeQueue.clear()
         controlQueue.clear()
+        controlWriteTimer?.invalidate()
+        controlWriteTimer = nil
         restoringConnection = false
         endRSSIPolling()
     }
@@ -622,6 +646,13 @@ extension BLEManager: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral,
                     didWriteValueFor characteristic: CBCharacteristic,
                     error: Error?) {
+        // 制御書き込みへの完了なら、応答待ちの制限時間は
+        // ここで解ける。制御以外の応答あり書き込み（従来
+        // 経路の予備形）への完了でも、タイマーが残っていれば
+        // 解いておく（完了が来たのに期限切れとして送り直す
+        // 形を避ける）。
+        controlWriteTimer?.invalidate()
+        controlWriteTimer = nil
         if let error {
             writeErrorCount += 1
             lastWriteError = error.localizedDescription

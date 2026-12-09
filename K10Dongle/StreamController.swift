@@ -60,20 +60,25 @@ import Foundation
 ///   BLE では種別723の返事が戻らないため、効いたかどうかを
 ///   アプリからは知る手段がないための安全策。
 ///   開始（動作1）は手順の一部なので繰り返さない
-/// - 送信は、生存の合図（動作 0xFF）だけを従来の送信先
-///   （sendPayload、応答なし書き込み）へ出し、それ以外は
-///   全部、制御専用の送信先（sendControlPayload）へ出す。
-///   対象は種別723の制御（開始・停止・設定変更・解除・
-///   周波数・モード切り替え）に加え、ハンドシェイク
-///   （種別700）と現状読み取り（種別720）も含む。実体は
-///   BLEManager の制御用書き込みで、応答あり書き込みで
-///   1件ずつ順番に送り、書き込みがエラーで戻ってきたら
-///   送り直す（同じ iPhone の nRF Connect から応答ありで
-///   送った動作7が届いた実証に合わせた形）。応答なし
-///   書き込み＋汎用キューで送っていた頃は、アプリからの
-///   動作6・動作7が一度も届かなかった。合図だけを応答なし
-///   に分けるのは、周期送信の合図が応答ありの順番待ちの
-///   後ろに詰まって、制御を塞ぐ形をなくすため
+/// - 送信の振り分けは2つ。従来の送信先（sendPayload、
+///   応答なし書き込み）へ出すのは、生存の合図（動作
+///   0xFF）と、接続を確立するまでの送信（ハンドシェイク
+///   の種別700、現状読み取りの種別720）。制御専用の送信先
+///   （sendControlPayload）へ出すのは、種別723の制御
+///   （開始・停止・設定変更・解除・周波数・モード
+///   切り替え）。実体は BLEManager の制御用書き込みで、
+///   応答あり書き込みで1件ずつ順番に送り、書き込みが
+///   エラーで戻ってきたら送り直す（同じ iPhone の
+///   nRF Connect から応答ありで送った動作7が届いた実証に
+///   合わせた形）。応答なし書き込み＋汎用キューで送って
+///   いた頃は、アプリからの動作6・動作7が一度も
+///   届かなかった。合図を応答なしに分けるのは、周期送信
+///   の合図が応答ありの順番待ちの後ろに詰まって、制御を
+///   塞ぐ形をなくすため。700 と 720 を従来の送信先へ
+///   戻したのは 0.53 の回帰対策（0.51 で制御専用経路へ
+///   移したところ、実機で接続が確立しなくなったため）。
+///   接続確立までの送信は、応答の完了を待って次へ進む
+///   経路には依存させない
 final class StreamController: ObservableObject {
     /// 動作5で送る本番設定。送信間隔は10ms単位で 4（= 40ms）。
     static let settingsIntervalTicks: UInt16 = 4
@@ -102,10 +107,10 @@ final class StreamController: ObservableObject {
     /// 生存の合図（動作 0xFF）専用の送信先。ContentView が
     /// BLEManager の書き込み（応答なし）へつなぐ。
     var sendPayload: ((Data) -> Void)?
-    /// 合図以外の送信先（種別723の制御、種別700、種別720）。
-    /// ContentView が BLEManager の制御用書き込みへつなぐ。
-    /// 未設定のときは sendPayload で送る（検証ハーネスで
-    /// 送信先を1つだけ差し替えている項目との互換のため）。
+    /// 種別723の制御専用の送信先。ContentView が BLEManager
+    /// の制御用書き込みへつなぐ。未設定のときは sendPayload
+    /// で送る（検証ハーネスで送信先を1つだけ差し替えている
+    /// 項目との互換のため）。
     var sendControlPayload: ((Data) -> Void)?
     /// 開始が押されたときに呼ばれる。受け側の通し番号の追跡を
     /// リセットするために ContentView がつなぐ。
@@ -295,11 +300,15 @@ final class StreamController: ObservableObject {
     /// 種別701の返事を待ってから開始手順へ進む。返事が
     /// 組み立てられないまま制限時間が過ぎても開始は止めない
     /// （700 を送ること自体が要点の可能性があるため）。
+    /// 送信は従来の送信先（sendPayload）から出す。接続を
+    /// 確立するまでの送信は、制御専用経路（応答あり・1件
+    /// ずつ）の完了待ちに依存させないため（0.53 の回帰対策。
+    /// 詳しくはクラスの説明の送信の振り分けを参照）。
     private func beginHandshake() {
         handshakeGeneration += 1
         let generation = handshakeGeneration
         handshakePending = true
-        sendControl(DongleProtocol.handshakePayload(now: Date()))
+        sendPayload?(DongleProtocol.handshakePayload(now: Date()))
         handshakeTimer?.invalidate()
         handshakeTimer = Timer.scheduledTimer(
             withTimeInterval: Self.handshakeTimeout, repeats: false
@@ -340,6 +349,9 @@ final class StreamController: ObservableObject {
     /// 現状読み取りを始める。まず現用レコードへのポインタ
     /// （0x20000184）を種別720で読み、応答が来たらその先の
     /// レコード +0x40 の周波数欄を読む。
+    /// 送信はハンドシェイクと同じく従来の送信先
+    /// （sendPayload）から出す（接続確立までの経路を制御
+    /// 専用経路の完了待ちに依存させないため）。
     private func beginStateSync() {
         stateSyncGeneration += 1
         let generation = stateSyncGeneration
@@ -347,7 +359,7 @@ final class StreamController: ObservableObject {
         deviceStateSynced = false
         stateSyncStep = .pointer
         stateSyncMagic = UInt32.random(in: 0...0x7FFF_FFFF)
-        sendControl(DongleProtocol.readMemoryPayload(
+        sendPayload?(DongleProtocol.readMemoryPayload(
             address: DongleProtocol.currentRecordPointerAddress,
             length: 4, magic: stateSyncMagic))
         armStateSyncTimer(generation: generation)
@@ -376,7 +388,7 @@ final class StreamController: ObservableObject {
             stateSyncFrequencyAddress =
                 pointer + DongleProtocol.recordFrequencyOffset
             stateSyncStep = .frequency
-            sendControl(DongleProtocol.readMemoryPayload(
+            sendPayload?(DongleProtocol.readMemoryPayload(
                 address: stateSyncFrequencyAddress,
                 length: 4, magic: stateSyncMagic))
             armStateSyncTimer(generation: stateSyncGeneration)
