@@ -3,7 +3,11 @@ import UIKit
 import UniformTypeIdentifiers
 
 /// 録音データの一覧（日時・方式名・サイズ）。
-/// セットモードの「録音データ」から開く。各データは共有シートで
+/// セットモードの「録音データ」から開く。保存済みデータの扱いは
+/// 本体と関係ないので、受信機の操作文法ではなく普通のアプリの
+/// 作法に寄せている。行は表示だけにし、タップで詳細画面を
+/// 開く。横スワイプでは詳細・書き出し・削除を出し、選択モード
+/// では複数選んでまとめて削除できる。各データは共有シートで
 /// 書き出せる（生バイト列、枠ごとの記録、欠け集計などを
 /// パソコンで解析するため）。方式データの読み込みとドングル
 /// 解除は、セットモードの別の項目に置く。
@@ -12,14 +16,18 @@ struct SessionListView: View {
     /// 録っている最中のデータを削除対象から外すために使う。
     @ObservedObject var recorder: SessionRecorder
     @State private var sessions: [SessionInfo] = []
+    @State private var detailTarget: SessionInfo?
     @State private var exportTarget: SessionInfo?
-    @State private var deleteTarget: SessionInfo?
+    @State private var editMode: EditMode = .inactive
+    @State private var selectedIds: Set<String> = []
     @StateObject private var player = AudioPlayer()
 
     /// そのセッションを今まさに録っている最中かどうか。
     private func isRecordingNow(_ session: SessionInfo) -> Bool {
         recorder.isRecording && recorder.currentSessionName == session.id
     }
+
+    private var isEditing: Bool { editMode == .active }
 
     var body: some View {
         NavigationStack {
@@ -30,275 +38,156 @@ struct SessionListView: View {
                         systemImage: "waveform.slash",
                         description: Text("録音すると、ここに日時とサイズが出ます。"))
                 } else {
-                    List(sessions) { session in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(session.id)
-                                        .font(.headline.monospaced())
-                                    HStack(spacing: 8) {
-                                        if !session.modeName.isEmpty {
-                                            Text(session.modeName)
-                                        }
-                                        if session.recordKind == "signal" {
-                                            Text("自動録音")
-                                        } else if session.recordKind == "manual" {
-                                            Text("手動録音")
-                                        }
-                                        Text(session.sizeText)
-                                    }
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button {
-                                    exportTarget = session
-                                } label: {
-                                    Image(systemName: "square.and.arrow.up")
-                                }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel("書き出し")
-                                if !isRecordingNow(session) {
-                                    Button(role: .destructive) {
-                                        deleteTarget = session
+                    List(selection: $selectedIds) {
+                        ForEach(sessions) { session in
+                            row(for: session)
+                                .tag(session.id)
+                                .selectionDisabled(isRecordingNow(session))
+                                .swipeActions(edge: .leading) {
+                                    Button {
+                                        detailTarget = session
                                     } label: {
-                                        Image(systemName: "trash")
+                                        Label("詳細", systemImage: "info.circle")
                                     }
-                                    .buttonStyle(.borderless)
-                                    .accessibilityLabel("削除")
+                                    .tint(.blue)
                                 }
-                            }
-                            DecodeControls(session: session, player: player)
-                            T98ExportControls(session: session)
-                        }
-                        .padding(.vertical, 4)
-                        .swipeActions(edge: .trailing) {
-                            if !isRecordingNow(session) {
-                                Button(role: .destructive) {
-                                    deleteTarget = session
-                                } label: {
-                                    Label("削除", systemImage: "trash")
+                                .swipeActions(edge: .trailing) {
+                                    if !isRecordingNow(session) {
+                                        Button(role: .destructive) {
+                                            deleteSession(session)
+                                        } label: {
+                                            Label("削除", systemImage: "trash")
+                                        }
+                                    }
+                                    Button {
+                                        exportTarget = session
+                                    } label: {
+                                        Label("書き出し", systemImage: "square.and.arrow.up")
+                                    }
+                                    .tint(.gray)
                                 }
-                            }
                         }
                     }
+                    .environment(\.editMode, $editMode)
                 }
             }
             .navigationTitle("録音データ")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if !sessions.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(isEditing ? "完了" : "選択") {
+                            withAnimation {
+                                editMode = isEditing ? .inactive : .active
+                                if !isEditing { selectedIds.removeAll() }
+                            }
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("閉じる") { dismiss() }
                 }
+                if isEditing {
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        Text("\(selectedIds.count) 件選択中")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("削除", role: .destructive) {
+                            deleteSelectedSessions()
+                        }
+                        .disabled(selectedIds.isEmpty)
+                    }
+                }
             }
+        }
+        .sheet(item: $detailTarget) { session in
+            SessionDetailView(
+                session: session,
+                player: player,
+                canDelete: !isRecordingNow(session),
+                onDeleted: { sessions = SessionStore.list() })
         }
         .sheet(item: $exportTarget) { session in
             ActivityViewController(
                 items: SessionStore.fileURLs(for: session.id).map { $0 as Any })
         }
-        .confirmationDialog(
-            "この録音データを削除しますか",
-            isPresented: Binding(
-                get: { deleteTarget != nil },
-                set: { if !$0 { deleteTarget = nil } }),
-            titleVisibility: .visible,
-            presenting: deleteTarget
-        ) { session in
-            Button("削除する", role: .destructive) {
-                deleteSession(session)
-            }
-            Button("キャンセル", role: .cancel) {}
-        } message: { session in
-            Text("\(session.id) のフォルダごと削除します。元に戻せません。")
-        }
         .onAppear { sessions = SessionStore.list() }
     }
 
-    /// セッションをフォルダごと削除し、一覧を読み直す。
-    /// 再生中なら先に止める。録っている最中のセッションは
-    /// 呼び出し側で対象から外してある。
-    private func deleteSession(_ session: SessionInfo) {
-        if let playing = player.playingURL,
-           playing.path.hasPrefix(
-               SessionStore.directoryURL(for: session.id).path) {
-            player.stop()
+    /// 一覧の1行。日時（見出し）と、方式名・自動／手動の別・
+    /// サイズ（キャプション）の表示だけにする。操作は行に
+    /// 置かず、タップで開く詳細画面と横スワイプに寄せる。
+    /// 選択モード中は一覧の選択がタップを扱うので何もしない。
+    private func row(for session: SessionInfo) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(session.id)
+                .font(.headline.monospaced())
+            HStack(spacing: 8) {
+                if !session.modeName.isEmpty {
+                    Text(session.modeName)
+                }
+                if session.recordKind == "signal" {
+                    Text("自動録音")
+                } else if session.recordKind == "manual" {
+                    Text("手動録音")
+                }
+                Text(session.sizeText)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if !isEditing {
+                detailTarget = session
+            }
+        }
+    }
+
+    /// セッションをフォルダごと削除し、一覧を読み直す。
+    /// 横スワイプで選んだら確認を挟まずその場で消す形に
+    /// してある。再生中なら先に止める。録っている最中の
+    /// セッションは呼び出し側で対象から外してある。
+    private func deleteSession(_ session: SessionInfo) {
+        stopPlaybackIfInside(sessionIds: [session.id])
         if SessionStore.delete(sessionId: session.id) {
             sessions = SessionStore.list()
         }
-        deleteTarget = nil
-    }
-}
-
-/// セッションの復号と再生の操作。
-/// 方式データに復号用の値が入っているときだけ復号ボタンを出す。
-/// 復号すると decoded.wav と decoded.json がセッションに増え、
-/// 書き出しにも一緒に出る。
-private struct DecodeControls: View {
-    let session: SessionInfo
-    @ObservedObject var player: AudioPlayer
-    @EnvironmentObject private var packStore: ParameterPackStore
-    @State private var stats: T61Decoder.Stats?
-    @State private var hasWav = false
-    @State private var decoding = false
-    @State private var failed = false
-
-    private var dir: URL { SessionStore.directoryURL(for: session.id) }
-    private var wavURL: URL { T61SessionDecoder.decodedWavURL(dir) }
-    private var canDecode: Bool {
-        guard let pack = packStore.pack(for: .t61) else { return false }
-        guard pack.t61 != nil && pack.mcelp != nil else { return false }
-        // 方式の違うセッションへ T61 の復号を誤って適用しない。
-        // セッション側に識別子が無い（古い）場合は従来どおり許可する。
-        // 両方の節があるパックでは、T61 で保存したセッションの
-        // 識別子（モード付き）とだけ照合する。
-        return session.modeId.isEmpty || session.modeId == packStore.modeId(for: .t61)
-    }
-    private var isPlayingThis: Bool {
-        player.playingURL == wavURL && player.isPlaying
     }
 
-    var body: some View {
-        Group {
-            if canDecode || hasWav {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 12) {
-                        if canDecode {
-                            Button(hasWav ? "再復号" : "復号") { decode() }
-                                .disabled(decoding)
-                        }
-                        if hasWav {
-                            Button {
-                                player.toggle(url: wavURL)
-                            } label: {
-                                Label(isPlayingThis ? "停止" : "再生",
-                                      systemImage: isPlayingThis ? "stop.fill" : "play.fill")
-                            }
-                        }
-                        if decoding {
-                            ProgressView()
-                        }
-                    }
-                    .font(.subheadline)
-                    .buttonStyle(.borderless)
-                    if let stats {
-                        Text("復号: フレーム \(stats.frames) / ブロック \(stats.blocks) / 検査一致 \(stats.hashOK)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else if hasWav {
-                        Text("復号済み")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if failed {
-                        Text("復号できませんでした")
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                }
-            }
+    /// 選択したセッションをまとめて削除する。録っている最中の
+    /// セッションは選択できない形にしてあるが、念のため
+    /// ここでも対象から外す。削除後は一覧を読み直し、
+    /// 選択モードを抜ける。
+    private func deleteSelectedSessions() {
+        let targets = sessions.filter {
+            selectedIds.contains($0.id) && !isRecordingNow($0)
         }
-        .onAppear { refresh() }
-    }
-
-    private func refresh() {
-        hasWav = T61SessionDecoder.hasDecoded(dir)
-        stats = T61SessionDecoder.loadStats(dir)
-    }
-
-    private func decode() {
-        guard let pack = packStore.pack(for: .t61), !decoding else { return }
-        decoding = true
-        failed = false
-        let dir = dir
-        Task.detached(priority: .userInitiated) {
-            let outcome = T61SessionDecoder.decodeSession(dir: dir, pack: pack)
-            await MainActor.run {
-                decoding = false
-                if let outcome {
-                    stats = outcome.stats
-                    hasWav = true
-                } else {
-                    failed = true
-                }
-            }
+        stopPlaybackIfInside(sessionIds: Set(targets.map(\.id)))
+        for session in targets {
+            SessionStore.delete(sessionId: session.id)
         }
-    }
-}
-
-/// T98 セッションのパソコン側向け書き出しの操作。
-/// シンボル列の詳細記録（symbols.jsonl）があるセッションで、
-/// 方式データに T98 の値が入っているときだけ出す。
-/// 生成すると t98.burst / t98.llr / t98_export.json がセッションに
-/// 増え、書き出しにも一緒に出る。
-private struct T98ExportControls: View {
-    let session: SessionInfo
-    @EnvironmentObject private var packStore: ParameterPackStore
-    @State private var outcome: T98SessionExport.Outcome?
-    @State private var exporting = false
-    @State private var failed = false
-
-    private var dir: URL { SessionStore.directoryURL(for: session.id) }
-    private var canExport: Bool {
-        guard session.hasSymbols, let pack = packStore.pack(for: .t98) else { return false }
-        guard pack.t98 != nil else { return false }
-        // 両方の節があるパックでは、T98 で保存したセッションの
-        // 識別子（モード付き）とだけ照合する。
-        return session.modeId.isEmpty || session.modeId == packStore.modeId(for: .t98)
+        sessions = SessionStore.list()
+        selectedIds.removeAll()
+        editMode = .inactive
     }
 
-    var body: some View {
-        Group {
-            if canExport {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 12) {
-                        Button(outcome != nil ? "デジ簡再書き出し" : "デジ簡書き出し") { export() }
-                            .disabled(exporting)
-                        if exporting {
-                            ProgressView()
-                        }
-                    }
-                    .font(.subheadline)
-                    .buttonStyle(.borderless)
-                    if let outcome {
-                        Text("デジ簡: フレーム \(outcome.framesFound) / バースト \(outcome.bursts) / 欠け \(outcome.missingSymbols) シンボル")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if failed {
-                        Text("書き出しできませんでした")
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                }
-            }
-        }
-        .onAppear {
-            outcome = T98SessionExport.loadOutcome(dir)
-        }
-    }
-
-    private func export() {
-        guard let pack = packStore.pack(for: .t98), !exporting else { return }
-        exporting = true
-        failed = false
-        let dir = dir
-        Task.detached(priority: .userInitiated) {
-            let result = T98SessionExport.exportSession(dir: dir, pack: pack)
-            await MainActor.run {
-                exporting = false
-                if let result {
-                    outcome = result
-                } else {
-                    failed = true
-                }
-            }
+    /// 再生中の音声が、削除するセッションのフォルダ内に
+    /// あれば先に止める。
+    private func stopPlaybackIfInside(sessionIds: Set<String>) {
+        guard let playing = player.playingURL else { return }
+        for id in sessionIds
+        where playing.path.hasPrefix(SessionStore.directoryURL(for: id).path) {
+            player.stop()
+            return
         }
     }
 }
 
 /// iOS の共有シート。セッション内のファイルをそのまま渡す。
-private struct ActivityViewController: UIViewControllerRepresentable {
+struct ActivityViewController: UIViewControllerRepresentable {
     let items: [Any]
 
     func makeUIViewController(context: Context) -> UIActivityViewController {

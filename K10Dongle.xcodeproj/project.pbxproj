@@ -17,6 +17,7 @@
 		7A98C0E00000000000000002 /* DeviceFont.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0E00000000000000001 /* DeviceFont.swift */; };
 		7A98C0E10000000000000002 /* DocumentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0E10000000000000001 /* DocumentPicker.swift */; };
 		7A98C0E30000000000000002 /* SavedDeviceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0E30000000000000001 /* SavedDeviceStore.swift */; };
+		7A98C0E40000000000000002 /* SessionDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0E40000000000000001 /* SessionDetailView.swift */; };
 		7A98C0E20000000000000002 /* FileImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0E20000000000000001 /* FileImport.swift */; };
 		7A98C0E00000000000000004 /* DeviceFontView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0E00000000000000003 /* DeviceFontView.swift */; };
 		926DB1980D33ED25C3BE81EA /* ReceiverState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B78FD02706B9F1A9599E292 /* ReceiverState.swift */; };
@@ -56,6 +57,7 @@
 		7A98C0E00000000000000001 /* DeviceFont.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceFont.swift; sourceTree = "<group>"; };
 		7A98C0E10000000000000001 /* DocumentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentPicker.swift; sourceTree = "<group>"; };
 		7A98C0E30000000000000001 /* SavedDeviceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedDeviceStore.swift; sourceTree = "<group>"; };
+		7A98C0E40000000000000001 /* SessionDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionDetailView.swift; sourceTree = "<group>"; };
 		7A98C0E20000000000000001 /* FileImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileImport.swift; sourceTree = "<group>"; };
 		7A98C0E00000000000000003 /* DeviceFontView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceFontView.swift; sourceTree = "<group>"; };
 		5B78FD02706B9F1A9599E292 /* ReceiverState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiverState.swift; sourceTree = "<group>"; };
@@ -110,6 +112,7 @@
 				E27B126D5EA36412ED340AFC /* ContentView.swift */,
 				1F0B5D32C195A6CB2EC7666F /* ReceiverView.swift */,
 				C0A88CAEBE0BEAB879EA9C4B /* SessionListView.swift */,
+				7A98C0E40000000000000001 /* SessionDetailView.swift */,
 				CCF4AEA24DFF540B02BB0CC4 /* BLEManager.swift */,
 				7A98C0E30000000000000001 /* SavedDeviceStore.swift */,
 				F30D0D8A24F66559EA898090 /* SessionRecorder.swift */,
@@ -228,6 +231,7 @@
 				5537841038164C42BC57EFB8 /* ContentView.swift in Sources */,
 				9ED2BEBD80859625D2BC0646 /* ReceiverView.swift in Sources */,
 				BABDCF7190C90566AED8A627 /* SessionListView.swift in Sources */,
+				7A98C0E40000000000000002 /* SessionDetailView.swift in Sources */,
 				A520AEE2E2EB160E7BC6BC54 /* BLEManager.swift in Sources */,
 				7A98C0E30000000000000002 /* SavedDeviceStore.swift in Sources */,
 				AF40191C4ED6D403633C4EFF /* SessionRecorder.swift in Sources */,
