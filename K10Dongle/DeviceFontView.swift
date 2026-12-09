@@ -12,6 +12,8 @@ struct BitmapText: View {
     var u: CGFloat
     var color: Color = .white
 
+    @Environment(\.displayScale) private var displayScale
+
     private var widthPx: Int { font.textWidth(text, kind: kind) }
     /// 描画枠の高さ。種類の高さと、文字列に含まれる字形の
     /// 高さのうち大きい方を取り、字形が枠からはみ出して
@@ -24,6 +26,22 @@ struct BitmapText: View {
 
     var body: some View {
         Canvas { context, _ in
+            // 字形ピクセルの矩形の縁は、端末ピクセルに吸着
+            // させてから描く。1単位は端末ピクセルの整数倍
+            // ではない (表示部の幅 347pt・@2x では約2.17px)
+            // ため、そのまま描くと各行の縁が端末ピクセルの
+            // 途中に来て、行ごとの不透明度がばらつく。特に
+            // 縮小表示 (fitScale 0.6 では1行が約1.3px) では
+            // 最上行のピークが 0.84 まで落ちることを再現で
+            // 確認した (~/workspace/k10-dongle-verify/
+            // font-top-clip/)。縁をそろえると、各行が端末
+            // ピクセルを過不足なく埋め、どの行も不透明度が
+            // 最大まで出る。隣り合う矩形は縁の値を共有する
+            // ため、吸着しても隙間はできない。
+            let scale = displayScale
+            func snap(_ v: CGFloat) -> CGFloat {
+                (v * scale).rounded() / scale
+            }
             var path = Path()
             var cursor = 0
             for ch in text {
@@ -31,11 +49,14 @@ struct BitmapText: View {
                 else { continue }
                 let glyph = entry.glyph
                 for y in 0..<glyph.height {
+                    let y0 = snap(CGFloat(y) * u)
+                    let y1 = snap(CGFloat(y + 1) * u)
                     for x in 0..<glyph.width where glyph.pixel(x: x, y: y) {
+                        let x0 = snap(CGFloat(cursor + x) * u)
+                        let x1 = snap(CGFloat(cursor + x + 1) * u)
                         path.addRect(CGRect(
-                            x: CGFloat(cursor + x) * u,
-                            y: CGFloat(y) * u,
-                            width: u, height: u))
+                            x: x0, y: y0,
+                            width: x1 - x0, height: y1 - y0))
                     }
                 }
                 cursor += entry.advance
