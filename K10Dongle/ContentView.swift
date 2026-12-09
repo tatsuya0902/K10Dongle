@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var bleManager: BLEManager
     @EnvironmentObject private var receiverState: ReceiverState
     @EnvironmentObject private var packStore: ParameterPackStore
@@ -141,6 +142,18 @@ struct ContentView: View {
                     break
                 }
                 updateLivePlaybackRunning()
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                // フォアグラウンドへ戻ってきたときの回復。
+                // バックグラウンドで接続が落ちていたら再接続を
+                // 試み、接続が残っていたら状態問い合わせで
+                // 本体の状態と合わせ直す（バックグラウンドの
+                // 間に本体が自動停止していた場合の取り戻し）。
+                guard newPhase == .active else { return }
+                bleManager.reconnectIfNeeded()
+                if bleManager.connectionState == .subscribed {
+                    streamController.refreshStatusOnForeground()
+                }
             }
             .onChange(of: packStore.selectedMode) { _, newMode in
                 // モードの切り替え。受け側を先に切り替えて（開いている

@@ -78,6 +78,20 @@ final class BLEManager: NSObject, ObservableObject {
     @Published private(set) var lastWriteError: String?
     /// 送信キューが上限を超えて落としたフレームの累計数。
     @Published private(set) var droppedWriteCount: Int = 0
+    /// 購読まで届いた実績があるかどうか（端末に保存する）。
+    /// アプリがバックグラウンドでシステムに終了させられ、
+    /// 接続も落ちた状態で戻ってきたときに、再接続を試みる
+    /// 根拠にする。本人が切断したときだけ下ろす（相手から
+    /// 切れた場合は残し、戻ってきたときにやり直せるように
+    /// する）。
+    private(set) var wasConnected = UserDefaults.standard.bool(
+        forKey: BLEManager.wasConnectedDefaultsKey)
+    static let wasConnectedDefaultsKey = "wasConnectedToDevice"
+
+    private func setWasConnected(_ value: Bool) {
+        wasConnected = value
+        UserDefaults.standard.set(value, forKey: Self.wasConnectedDefaultsKey)
+    }
 
     /// notify で届いたバイト列を受け取る先。ContentView が SessionRecorder をつなぐ。
     var onReceive: ((Data) -> Void)?
@@ -160,11 +174,25 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     func disconnect() {
+        setWasConnected(false)
         if let peripheral {
             userInitiatedDisconnect = true
             central.cancelPeripheralConnection(peripheral)
         }
         selectionActive = false
+    }
+
+    /// フォアグラウンドへ戻ってきたときに ContentView から
+    /// 呼ばれる。購読していた実績があるのに未接続へ落ちて
+    /// いたら、保存済み端末への直接接続からやり直す
+    /// （startScan が識別子で取り戻す）。接続中・接続処理中・
+    /// 実績が無いときは何もしない。
+    /// バックグラウンドで切れた接続は、戻ってきたときに
+    /// ここでしか回復のきっかけが無かった（従来は scenePhase
+    /// の変化で何もしていなかった）。
+    func reconnectIfNeeded() {
+        guard wasConnected, connectionState == .idle else { return }
+        startScan()
     }
 
     /// 一覧で選ばれた機器へ接続し、透過サービスの有無で
@@ -183,6 +211,7 @@ final class BLEManager: NSObject, ObservableObject {
     /// 保存した識別子を消して、選択式スキャンから選び直す。
     /// 接続中なら切断してからスキャンを始める。
     func reselectDevice() {
+        setWasConnected(false)
         SavedDeviceStore.clear()
         if let peripheral,
            connectionState == .connecting
@@ -555,6 +584,7 @@ extension BLEManager: CBPeripheralDelegate {
                     error: Error?) {
         if characteristic.uuid == Self.notifyCharacteristicUUID, characteristic.isNotifying {
             connectionState = .subscribed
+            setWasConnected(true)
         }
     }
 

@@ -5,7 +5,7 @@ import Foundation
 /// （DONGLE-IMAGE11-RESULT.md）のとおり。
 ///
 /// - 開始手順は「種別723の動作1（開始）→ 動作 0xFF（合図）→
-///   動作5（設定変更）→ 以後は動作 0xFF を約2秒ごと」。取り込みの
+///   動作5（設定変更）→ 以後は動作 0xFF を3秒ごと」。取り込みの
 ///   開始（動作1）で生存の合図の武装が解けるため、開始の直後に
 ///   動作 0xFF で武装し直す。動作5は本番設定（送信間隔 4＝40ms、
 ///   ペイロード最大 112）を送る
@@ -16,7 +16,7 @@ import Foundation
 ///   T61 のときは送らない。流している最中の切り替えでも動作8を
 ///   送る（本体はデコーダを再初期化してからモードを設定する）
 /// - 開始のたびにこの手順で送り直す。再接続時の流し直しも同じ手順
-/// - 流している間は、種別723の状態問い合わせ（動作 0xFF）を約2秒ごとに
+/// - 流している間は、種別723の状態問い合わせ（動作 0xFF）を3秒ごとに
 ///   送る。本体は合図が5秒途絶えると自動で止まる仕様なので、この問い
 ///   合わせが生存の合図を兼ねる
 /// - 合図の送信はタイマーと受信駆動の併用。バックグラウンドでは
@@ -112,13 +112,17 @@ final class StreamController: ObservableObject {
     var onStartRequested: (() -> Void)?
 
     private var keepaliveTimer: Timer?
-    private let keepaliveInterval: TimeInterval = 2.0
-    /// 受信駆動の合図を送る間隔の目安（秒）。タイマーの間隔
-    /// （2秒）より短くし、フォアグラウンドでは従来どおり
-    /// タイマー側が先に送る。本体の自動停止は5秒途絶えたとき
-    /// なので、バックグラウンドで受信のたびに判定しても
-    /// 間隔はこの値＋枠1つ分で収まる。
-    static let receiveDrivenKeepaliveThreshold: TimeInterval = 1.5
+    /// タイマー駆動の合図の間隔（秒）。本体の自動停止は
+    /// 合図が5秒途絶えたときなので、3秒に広げても2秒の
+    /// 余裕が残る。書き込みの総量を減らすために広げた
+    /// （以前は2秒）。
+    static let keepaliveInterval: TimeInterval = 3.0
+    /// 受信駆動の合図を送る間隔の目安（秒）。タイマーの
+    /// 間隔と同じ3秒にそろえる。本体の自動停止は5秒
+    /// 途絶えたときなので、バックグラウンドで受信のたびに
+    /// 判定しても間隔はこの値＋枠1つ分（約40ms）で収まり、
+    /// 制限まで約2秒の余裕がある。
+    static let receiveDrivenKeepaliveThreshold: TimeInterval = 3.0
     /// 直近に生存の合図（動作 0xFF）を送った時刻。タイマーと
     /// 受信駆動の両方の送信で更新する。
     private var lastKeepaliveAt: Date?
@@ -582,7 +586,7 @@ final class StreamController: ObservableObject {
     private func startKeepalive() {
         keepaliveTimer?.invalidate()
         keepaliveTimer = Timer.scheduledTimer(
-            withTimeInterval: keepaliveInterval, repeats: true
+            withTimeInterval: Self.keepaliveInterval, repeats: true
         ) { [weak self] _ in
             self?.sendKeepalive(now: Date())
         }
@@ -601,10 +605,23 @@ final class StreamController: ObservableObject {
         sendAction(0xFF)
     }
 
+    /// フォアグラウンドへ戻ってきたときに ContentView から
+    /// 呼ばれる。バックグラウンドの間に本体が自動停止
+    /// （合図の途絶）で止まっていた場合、そのままでは止まった
+    /// ことに気づけないため、状態問い合わせ（動作 0xFF）を
+    /// 1回送って応答を引き出す。応答が handleResponse を
+    /// 通ることで、意図しない停止なら開始手順が送り直され、
+    /// 流れていれば取り込み中として状態が合う。接続して
+    /// いない・流す意図が無いときは何もしない。
+    func refreshStatusOnForeground() {
+        guard isConnected, wantsStreaming else { return }
+        sendKeepalive(now: Date())
+    }
+
     /// 受信（notify）のたびに StreamReceiver から呼ばれる。
     /// バックグラウンドではタイマーが回らないため、前回の
     /// 合図から一定時間を超えていたら、受信をきっかけに合図を
-    /// 送る。フォアグラウンドではタイマー（2秒間隔）が先に
+    /// 送る。フォアグラウンドではタイマー（3秒間隔）が先に
     /// 送っているので、ここから送ることはほぼ無い。
     func noteReceivedActivity(now: Date = Date()) {
         guard wantsStreaming, isConnected else { return }
