@@ -39,6 +39,8 @@ struct ReceiverView: View {
     @State private var showingRecordings = false
     /// BLE の診断記録の書き出し（共有シート）の表示中かどうか
     @State private var showingBLELogShare = false
+    /// PC受信（PCの統合受信アプリの操作と音）の表示中かどうか
+    @State private var showingPCReceiver = false
     /// ファイル取り込みの対象。ピッカーは1つだけ置き、対象は
     /// この状態で振り分ける。
     private enum ImportTarget {
@@ -94,6 +96,9 @@ struct ReceiverView: View {
         .sheet(isPresented: $showingBLELogShare) {
             ActivityViewController(
                 items: [BLELogStore.shared.fileURL as Any])
+        }
+        .fullScreenCover(isPresented: $showingPCReceiver) {
+            PCReceiverView()
         }
         .onReceive(tickTimer) { now in
             receiverState.tick(now: now)
@@ -218,6 +223,8 @@ struct ReceiverView: View {
         case .releaseDongleMode:
             streamController.releaseDongleMode()
             receiverState.setNotice("ドングル解除を送りました")
+        case .openPCReceiver:
+            showingPCReceiver = true
         case .exportBLELog:
             // 書き出す前に、流しの枠の集計でまだ行になって
             // いない分を出しておく。

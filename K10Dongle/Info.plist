@@ -29,6 +29,15 @@
 	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>UV-K10 Pro 本体と Bluetooth で接続して、受信データを受け取るために使います。</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>PCの統合受信アプリ（同じネットワーク・テザリング・Tailscale）を操作して、音を受け取るために使います。</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

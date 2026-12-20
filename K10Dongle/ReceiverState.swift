@@ -282,6 +282,8 @@ enum PanelAction: Equatable {
     case releaseDongleMode
     /// BLE の診断記録（ble-log.jsonl）を共有シートで書き出す
     case exportBLELog
+    /// PC の統合受信アプリをスマホ用ページで操作し、音をアプリで鳴らす
+    case openPCReceiver
 }
 
 /// セットモードの表示に要る、アプリ側の現在状態。
@@ -1177,6 +1179,9 @@ final class ReceiverState: ObservableObject {
                 SettingsItem(title: "接続先の選び直し",
                              detail: nil,
                              action: .panel(.reselectDevice)),
+                SettingsItem(title: "PC受信",
+                             detail: "PCの統合受信アプリ",
+                             action: .panel(.openPCReceiver)),
             ]
         case "方式データ":
             // 取り込みの主経路は、ピッカーを通らない「フォルダ
@@ -1257,7 +1262,7 @@ final class ReceiverState: ObservableObject {
         case .panel(let action):
             pendingAction = action
             if action == .importPack || action == .importFont
-                || action == .exportBLELog {
+                || action == .exportBLELog || action == .openPCReceiver {
                 // ファイル選択や共有シートで開くので、セット
                 // モードは抜けてから実行させる。
                 openScreen(.receive)
