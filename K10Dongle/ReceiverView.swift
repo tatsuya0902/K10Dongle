@@ -36,13 +36,13 @@ struct ReceiverView: View {
     @EnvironmentObject private var streamController: StreamController
     @EnvironmentObject private var streamReceiver: StreamReceiver
     @ObservedObject var recorder: SessionRecorder
+    /// T61受信（PCの T61受信ソフトの専用画面）へ移るか
+    @Binding var showingT61: Bool
     @State private var showingRecordings = false
     /// BLE の診断記録の書き出し（共有シート）の表示中かどうか
     @State private var showingBLELogShare = false
     /// PC受信（PCの統合受信アプリの操作と音）の表示中かどうか
     @State private var showingPCReceiver = false
-    /// T61受信（PCの T61受信ソフトの専用画面）の表示中かどうか
-    @State private var showingT61 = false
     /// ファイル取り込みの対象。ピッカーは1つだけ置き、対象は
     /// この状態で振り分ける。
     private enum ImportTarget {
@@ -101,9 +101,6 @@ struct ReceiverView: View {
         }
         .fullScreenCover(isPresented: $showingPCReceiver) {
             PCReceiverView()
-        }
-        .fullScreenCover(isPresented: $showingT61) {
-            T61ReceiverView()
         }
         .onReceive(tickTimer) { now in
             receiverState.tick(now: now)

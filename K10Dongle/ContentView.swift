@@ -12,8 +12,29 @@ struct ContentView: View {
     @StateObject private var liveAudio = LiveAudioController()
     @StateObject private var livePlayback = LivePlayback()
 
+    /// T61受信の画面を出しているか
+    @State private var showingT61 = false
+
+    /// 2 つの画面を入れ替える。上に重ねて表示する形（fullScreenCover）
+    /// では、横にしても中身が縦の大きさのまま残ることがあったため。
+    /// 受信機の画面は、裏での働きを保つために隠すだけにする。
+    private var pages: some View {
+        Color.clear
+            .overlay {
+                ReceiverView(recorder: recorder, showingT61: $showingT61)
+                    .opacity(showingT61 ? 0 : 1)
+                    .allowsHitTesting(!showingT61)
+                    .accessibilityHidden(showingT61)
+            }
+            .overlay {
+                if showingT61 {
+                    T61ReceiverView(onClose: { showingT61 = false })
+                }
+            }
+    }
+
     var body: some View {
-        ReceiverView(recorder: recorder)
+        pages
             .preferredColorScheme(.dark)
             .onAppear {
                 packStore.restorePacks()

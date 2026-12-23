@@ -7,7 +7,7 @@ import UIKit
 /// 中身が変わっても、部品の大きさと位置は変えない。文字が長い
 /// ときは末尾を省き、警告は通話の一覧の上に重ねて出す。
 struct T61ReceiverView: View {
-    @Environment(\.dismiss) private var dismiss
+    let onClose: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var link = T61Link()
     @State private var showingSettings = false
@@ -19,9 +19,9 @@ struct T61ReceiverView: View {
             T61Style.back.ignoresSafeArea()
             switch link.phase {
             case .setup:
-                T61SetupView(link: link, onBack: { dismiss() })
+                T61SetupView(link: link, onBack: onClose)
             case .login:
-                T61LoginView(link: link, onBack: { dismiss() },
+                T61LoginView(link: link, onBack: onClose,
                              onAddress: { showingSettings = true })
             default:
                 GeometryReader { g in
@@ -41,8 +41,7 @@ struct T61ReceiverView: View {
         .sheet(isPresented: $showingSettings) {
             T61SettingsView(link: link, keepAwake: $keepAwake)
         }
-        .confirmationDialog("受信を止めますか？", isPresented: $askingStop,
-                            titleVisibility: .visible) {
+        .alert("受信を止めますか？", isPresented: $askingStop) {
             Button("停止", role: .destructive) { link.command("stop") }
             Button("やめる", role: .cancel) {}
         }
@@ -56,6 +55,10 @@ struct T61ReceiverView: View {
             UIApplication.shared.isIdleTimerDisabled = false
             OrientationLock.allow(.portrait)
         }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIDevice.orientationDidChangeNotification)) { _ in
+                OrientationLock.fitSoon()
+            }
         .onChange(of: keepAwake) { _, on in
             UIApplication.shared.isIdleTimerDisabled = on
         }
@@ -105,26 +108,22 @@ struct T61ReceiverView: View {
     // MARK: 部品
 
     private var topBar: some View {
-        HStack(spacing: 10) {
-            Button { dismiss() } label: {
-                Image(systemName: "chevron.left").frame(width: 40, height: 34)
-            }
+        HStack(spacing: 2) {
+            Button(action: onClose) { T61Style.barIcon("chevron.left") }
             .accessibilityLabel("受信機の画面へ戻る")
             Text(batteryText)
                 .fontWeight(.semibold)
                 .foregroundStyle(batteryLow ? T61Style.alert : T61Style.text)
             Spacer(minLength: 4)
             Text(statusText).foregroundStyle(T61Style.sub)
-            Button { showingSettings = true } label: {
-                Image(systemName: "gearshape").frame(width: 40, height: 34)
-            }
+            Button { showingSettings = true } label: { T61Style.barIcon("gearshape") }
             .accessibilityLabel("設定")
         }
         .font(.system(size: 15))
         .monospacedDigit()
         .lineLimit(1)
         .minimumScaleFactor(0.7)
-        .frame(height: 34)
+        .frame(height: 46)
     }
 
     private func lamp(nameSize: CGFloat) -> some View {
@@ -371,6 +370,15 @@ enum T61Style {
     static let idle = rgb(0x2A2F2C), idleInk = rgb(0xAAB4AE)
     static let go = rgb(0x1E6B3A), stop = rgb(0xA83232), on = rgb(0x2B5F92)
     static let warn = rgb(0x5A2A12), dot = rgb(0x3ECF6E), plate = rgb(0x121316)
+
+    /// 上の帯のボタン。絵の周りの余白まで押せるようにする
+    @MainActor
+    static func barIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 22, weight: .semibold))
+            .frame(width: 60, height: 46)
+            .contentShape(Rectangle())
+    }
 
     static func quality(_ q: String) -> (mark: String, color: Color, name: String) {
         switch q {
@@ -674,6 +682,28 @@ enum OrientationLock {
             }
             if m == .portrait {
                 scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+            }
+        }
+        fitSoon()
+    }
+
+    /// 向きが変わったあと、窓や中身が前の大きさのまま残っていたら直す。
+    static func fitSoon() {
+        for wait in [0.4, 1.2] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { fit() }
+        }
+    }
+
+    private static func fit() {
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            let full = scene.coordinateSpace.bounds
+            for w in scene.windows where w.windowLevel == .normal && !w.isHidden {
+                guard let v = w.rootViewController?.view else { continue }
+                if w.bounds.size != full.size { w.frame = full }
+                if v.frame.size != w.bounds.size {
+                    v.frame = w.bounds
+                    v.setNeedsLayout()
+                }
             }
         }
     }
