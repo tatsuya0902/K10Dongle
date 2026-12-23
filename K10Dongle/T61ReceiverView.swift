@@ -46,19 +46,13 @@ struct T61ReceiverView: View {
             Button("やめる", role: .cancel) {}
         }
         .onAppear {
-            OrientationLock.allow(.allButUpsideDown)
             UIApplication.shared.isIdleTimerDisabled = keepAwake
             link.open()
         }
         .onDisappear {
             link.close()
             UIApplication.shared.isIdleTimerDisabled = false
-            OrientationLock.allow(.portrait)
         }
-        .onReceive(NotificationCenter.default.publisher(
-            for: UIDevice.orientationDidChangeNotification)) { _ in
-                OrientationLock.fitSoon()
-            }
         .onChange(of: keepAwake) { _, on in
             UIApplication.shared.isIdleTimerDisabled = on
         }
@@ -116,6 +110,8 @@ struct T61ReceiverView: View {
                 .foregroundStyle(batteryLow ? T61Style.alert : T61Style.text)
             Spacer(minLength: 4)
             Text(statusText).foregroundStyle(T61Style.sub)
+            Button { T61Orientation.flip() } label: { T61Style.barIcon("rotate.right") }
+                .accessibilityLabel("横と縦を切り替える")
             Button { showingSettings = true } label: { T61Style.barIcon("gearshape") }
             .accessibilityLabel("設定")
         }
@@ -376,7 +372,7 @@ enum T61Style {
     static func barIcon(_ name: String) -> some View {
         Image(systemName: name)
             .font(.system(size: 22, weight: .semibold))
-            .frame(width: 60, height: 46)
+            .frame(width: 54, height: 46)
             .contentShape(Rectangle())
     }
 
@@ -669,50 +665,16 @@ extension T61SettingsView {
 
 // MARK: - 画面の向き
 
-/// 受信機の画面は縦だけ、T61受信の画面は横も使う。
+/// 向きの許可は Info.plist だけで決め、アプリ全体で普通に回転させる。
+/// 画面ごとに許可を切り替える形は、実機で効かなかった。
 @MainActor
-enum OrientationLock {
-    static var mask: UIInterfaceOrientationMask = .portrait
-
-    static func allow(_ m: UIInterfaceOrientationMask) {
-        mask = m
+enum T61Orientation {
+    /// 横と縦を入れ替える。iPhone の「画面縦向きのロック」中でも使える。
+    static func flip() {
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
-            for w in scene.windows {
-                w.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-            }
-            if m == .portrait {
-                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
-            }
+            let to: UIInterfaceOrientationMask =
+                scene.interfaceOrientation.isLandscape ? .portrait : .landscapeRight
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: to)) { _ in }
         }
-        fitSoon()
-    }
-
-    /// 向きが変わったあと、窓や中身が前の大きさのまま残っていたら直す。
-    static func fitSoon() {
-        for wait in [0.4, 1.2] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { fit() }
-        }
-    }
-
-    private static func fit() {
-        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
-            let full = scene.coordinateSpace.bounds
-            for w in scene.windows where w.windowLevel == .normal && !w.isHidden {
-                guard let v = w.rootViewController?.view else { continue }
-                if w.bounds.size != full.size { w.frame = full }
-                if v.frame.size != w.bounds.size {
-                    v.frame = w.bounds
-                    v.setNeedsLayout()
-                }
-            }
-        }
-    }
-}
-
-final class AppDelegate: NSObject, UIApplicationDelegate {
-    func application(_ application: UIApplication,
-                     supportedInterfaceOrientationsFor window: UIWindow?)
-        -> UIInterfaceOrientationMask {
-        OrientationLock.mask
     }
 }

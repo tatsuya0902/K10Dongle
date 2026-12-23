@@ -21,16 +21,27 @@ struct ContentView: View {
     private var pages: some View {
         Color.clear
             .overlay {
-                ReceiverView(recorder: recorder, showingT61: $showingT61)
-                    .opacity(showingT61 ? 0 : 1)
-                    .allowsHitTesting(!showingT61)
-                    .accessibilityHidden(showingT61)
+                GeometryReader { g in
+                    // 受信機の画面は縦の並びしか無いので、横のときは
+                    // 縦の並びのまま、高さに収まるよう縮めて中央に出す
+                    let wide = g.size.width > g.size.height
+                    let w: CGFloat = wide ? 412 : g.size.width
+                    let h: CGFloat = wide ? 840 : g.size.height
+                    ReceiverView(recorder: recorder, showingT61: $showingT61)
+                        .frame(width: w, height: h)
+                        .scaleEffect(wide ? g.size.height / h : 1)
+                        .frame(width: g.size.width, height: g.size.height)
+                }
+                .opacity(showingT61 ? 0 : 1)
+                .allowsHitTesting(!showingT61)
+                .accessibilityHidden(showingT61)
             }
             .overlay {
                 if showingT61 {
                     T61ReceiverView(onClose: { showingT61 = false })
                 }
             }
+            .background(Color(red: 0.07, green: 0.07, blue: 0.08).ignoresSafeArea())
     }
 
     var body: some View {

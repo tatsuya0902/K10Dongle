@@ -459,10 +459,10 @@ symbols.jsonl が付きます。
 
 ## T61受信（PCの T61受信ソフトの専用画面）
 
-キー部の右下（V/M の下）の [PC / T61受信] で開く。PC受信（統合受信アプリ）とは別で、Webページは使わずアプリの画面で表示・操作する。横向きにも対応（受信機の画面は縦のまま）。
+キー部の右下（V/M の下）の [PC / T61受信] で開く。PC受信（統合受信アプリ）とは別で、Webページは使わずアプリの画面で表示・操作する。横向きにも対応（受信機の画面は、横のときは縦の並びのまま縮めて出す）。上の回転ボタンでも横と縦を切り替えられる。
 
 - 初回は T61受信ソフトの「スマホ」画面のアドレス（Tailscale の 100.〜）と6桁の暗証番号を入れる。以後は合鍵（キーチェーンに保存）でつながる。暗証番号は保存しない。
 - アドレスは複数覚える。つながっている間に PC から一覧（`/api/addrs`）をもらい、テザリング（172.20.10.〜）と Tailscale だけを残す。続けて2回つながらなければ次のアドレスを試す。
 - 音は `/api/audio?since=番号`（16bit LE、最大約1秒待ち）を続けて取り、`T61Player` が鳴らす。交信の無い間は mixWithOthers で無音を流し続け、声が来たら重ねない設定でセッションを開き直して、ほかのアプリの音を止める。裏にいて止められないときは duckOthers で下げる。声が終わって設定で打った秒数（打つまでは3秒）で戻す（音楽は続きから）。「止める／下げる／そのまま」は設定で選べる。
 - `LivePlayback.stop()` は、鳴らしていないときは何もしないようにした（音声セッションはアプリに1つなので、BLE の接続状態が変わるたびに T61受信の音が切れるため）。
-- 追加：`T61Player.swift`、`T61Link.swift`、`T61ReceiverView.swift`。変更：`K10DongleApp.swift`（向きの切り替え）、`ContentView.swift`（受信機の画面との入れ替え）、`ReceiverView.swift`、`LivePlayback.swift`、`Info.plist`（横向き、UILaunchScreen）、`project.pbxproj`。
+- 追加：`T61Player.swift`、`T61Link.swift`、`T61ReceiverView.swift`。変更：`ContentView.swift`（受信機の画面との入れ替え）、`ReceiverView.swift`、`LivePlayback.swift`、`Info.plist`（横向き、UILaunchScreen）、`project.pbxproj`。

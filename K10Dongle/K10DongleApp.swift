@@ -2,7 +2,6 @@ import SwiftUI
 
 @main
 struct K10DongleApp: App {
-    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var bleManager = BLEManager()
     @StateObject private var receiverState = ReceiverState()
     @StateObject private var packStore = ParameterPackStore()
