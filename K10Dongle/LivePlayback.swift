@@ -107,6 +107,9 @@ final class LivePlayback: ObservableObject {
     }
 
     private func stopLocked() {
+        // 鳴らしていないときに音声セッションを切ると、T61受信の
+        // 音まで止めてしまう（セッションはアプリに 1 つのため）。
+        guard running else { return }
         generation += 1
         if player.isPlaying { player.stop() }
         if engine.isRunning { engine.stop() }

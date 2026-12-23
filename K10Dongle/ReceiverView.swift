@@ -11,8 +11,8 @@ import UniformTypeIdentifiers
 /// ダイヤルボタンでのステップ移動。調整画面（スケルチ、1MHz、
 /// メモリー番号）での値の増減はダイヤルボタンと数字キー
 /// （2/4で減、8/6で増）の両方で行う。
-/// SCAN の位置は、スキャンの実装方式が決まるまで空きにする
-/// （押しても動かないキーは置かない）。
+/// キー部の右下は、PC の T61受信ソフトの専用画面
+/// （T61ReceiverView）へ移るキー。
 ///
 /// 表示部は、実機の 320×240 の座標系で組み、表示部の幅に
 /// 比例させる。要素の位置と大きさは、エミュレータのフレーム
@@ -41,6 +41,8 @@ struct ReceiverView: View {
     @State private var showingBLELogShare = false
     /// PC受信（PCの統合受信アプリの操作と音）の表示中かどうか
     @State private var showingPCReceiver = false
+    /// T61受信（PCの T61受信ソフトの専用画面）の表示中かどうか
+    @State private var showingT61 = false
     /// ファイル取り込みの対象。ピッカーは1つだけ置き、対象は
     /// この状態で振り分ける。
     private enum ImportTarget {
@@ -99,6 +101,9 @@ struct ReceiverView: View {
         }
         .fullScreenCover(isPresented: $showingPCReceiver) {
             PCReceiverView()
+        }
+        .fullScreenCover(isPresented: $showingT61) {
+            T61ReceiverView()
         }
         .onReceive(tickTimer) { now in
             receiverState.tick(now: now)
@@ -298,7 +303,6 @@ struct ReceiverView: View {
     /// 低群/高群ボタンは、ペアが決まる周波数にいるときだけ
     /// 効き、ペアが無いときは薄く出して押せない見た目にする
     /// （押しても動かないキーを置かない原則）。置き場所は、
-    /// キー部の空き（右下）は SCAN 用に空けてあるため使わず、
     /// 同調まわりの操作子が集まるこの行に置いた。
     private var dialButtonRow: some View {
         HStack(spacing: 8) {
@@ -1347,11 +1351,11 @@ struct ReceiverView: View {
                 } onLongPress: {
                     receiverState.pressSetLong()
                 }
-                // SCAN は置かない。スキャンの実装方式が決まるまで
-                // 空きにし、他のキーで埋めない。
-                Color.clear
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 54)
+                // PC の T61受信ソフトの専用画面へ移る
+                PanelKey(title: "PC", subtitle: "T61受信",
+                         background: keyBackground) {
+                    showingT61 = true
+                }
             }
         }
     }

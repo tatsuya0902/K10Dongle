@@ -37,6 +37,9 @@
 		7A98C0DE0000000000000002 /* T98Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0DE0000000000000001 /* T98Protocol.swift */; };
 		7A98C0DE00000000000000A2 /* PCAudioStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0DE00000000000000A1 /* PCAudioStream.swift */; };
 		7A98C0DE00000000000000B2 /* PCReceiverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0DE00000000000000B1 /* PCReceiverView.swift */; };
+		7A98C0DE00000000000000C2 /* T61Player.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0DE00000000000000C1 /* T61Player.swift */; };
+		7A98C0DE00000000000000D2 /* T61Link.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0DE00000000000000D1 /* T61Link.swift */; };
+		7A98C0DE00000000000000E2 /* T61ReceiverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0DE00000000000000E1 /* T61ReceiverView.swift */; };
 		7A98C0DE0000000000000004 /* T98Export.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0DE0000000000000003 /* T98Export.swift */; };
 		7A98C0DF0000000000000002 /* SignalTrigger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0DF0000000000000001 /* SignalTrigger.swift */; };
 		FEC5013338EA683CEAA64F61 /* McelpFixed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F54E8198E07B9DE95207FE6 /* McelpFixed.swift */; };
@@ -86,6 +89,9 @@
 		7A98C0DE0000000000000001 /* T98Protocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T98Protocol.swift; sourceTree = "<group>"; };
 		7A98C0DE00000000000000A1 /* PCAudioStream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCAudioStream.swift; sourceTree = "<group>"; };
 		7A98C0DE00000000000000B1 /* PCReceiverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCReceiverView.swift; sourceTree = "<group>"; };
+		7A98C0DE00000000000000C1 /* T61Player.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T61Player.swift; sourceTree = "<group>"; };
+		7A98C0DE00000000000000D1 /* T61Link.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T61Link.swift; sourceTree = "<group>"; };
+		7A98C0DE00000000000000E1 /* T61ReceiverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T61ReceiverView.swift; sourceTree = "<group>"; };
 		7A98C0DE0000000000000003 /* T98Export.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T98Export.swift; sourceTree = "<group>"; };
 		7A98C0DF0000000000000001 /* SignalTrigger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignalTrigger.swift; sourceTree = "<group>"; };
 		1F54E8198E07B9DE95207FE6 /* McelpFixed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McelpFixed.swift; sourceTree = "<group>"; };
@@ -153,6 +159,9 @@
 				7A98C0DE0000000000000001 /* T98Protocol.swift */,
 				7A98C0DE00000000000000A1 /* PCAudioStream.swift */,
 				7A98C0DE00000000000000B1 /* PCReceiverView.swift */,
+				7A98C0DE00000000000000C1 /* T61Player.swift */,
+				7A98C0DE00000000000000D1 /* T61Link.swift */,
+				7A98C0DE00000000000000E1 /* T61ReceiverView.swift */,
 				7A98C0DE0000000000000003 /* T98Export.swift */,
 				7A98C0DF0000000000000001 /* SignalTrigger.swift */,
 				1F54E8198E07B9DE95207FE6 /* McelpFixed.swift */,
@@ -280,6 +289,9 @@
 				7A98C0DE0000000000000002 /* T98Protocol.swift in Sources */,
 				7A98C0DE00000000000000A2 /* PCAudioStream.swift in Sources */,
 				7A98C0DE00000000000000B2 /* PCReceiverView.swift in Sources */,
+				7A98C0DE00000000000000C2 /* T61Player.swift in Sources */,
+				7A98C0DE00000000000000D2 /* T61Link.swift in Sources */,
+				7A98C0DE00000000000000E2 /* T61ReceiverView.swift in Sources */,
 				7A98C0DE0000000000000004 /* T98Export.swift in Sources */,
 				7A98C0DF0000000000000002 /* SignalTrigger.swift in Sources */,
 				FEC5013338EA683CEAA64F61 /* McelpFixed.swift in Sources */,
