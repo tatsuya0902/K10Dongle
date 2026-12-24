@@ -312,7 +312,7 @@ final class T61Link: ObservableObject {
     }
 
     func login(_ pin: String) async {
-        loginMessage = "確かめています…"
+        loginMessage = "確認中…"
         var refused = false
         for a in candidates {
             guard let url = URL(string: a) else { continue }
@@ -332,10 +332,10 @@ final class T61Link: ObservableObject {
             refused = true
             let wait = ((try? JSONSerialization.jsonObject(with: r.data)) as? [String: Any])?["wait"] as? Int
             loginMessage = (wait ?? 0) > 0 ? "続けて間違えたため、\(wait ?? 0)秒待ってください"
-                                           : "暗証番号が違います"
+                                           : "パスコードが違います"
             break
         }
-        if !refused { loginMessage = "パソコンにつながりません" }
+        if !refused { loginMessage = "パソコンに接続できません" }
     }
 
     /// 操作を送る。結果は次の状態で画面に出る。
@@ -474,7 +474,7 @@ final class T61Link: ObservableObject {
         key = nil
         T61Key.save(nil)
         phase = .login
-        loginMessage = "暗証番号を入れてください"
+        loginMessage = "パスコードを入力してください"
         stopListening()
     }
 

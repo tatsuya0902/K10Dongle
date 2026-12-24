@@ -461,12 +461,12 @@ symbols.jsonl が付きます。
 
 キー部の右下（V/M の下）の [PC / T61受信] で開く。PC受信（統合受信アプリ）とは別で、Webページは使わずアプリの画面で表示・操作する。横向きにも対応（受信機の画面は、横のときは縦の並びのまま縮めて出す）。上の回転ボタンでも横と縦を切り替えられる。
 
-- 初回は T61受信ソフトの「スマホ」画面のアドレス（Tailscale の 100.〜）と6桁の暗証番号を入れる。以後は合鍵（キーチェーンに保存）でつながる。暗証番号は保存しない。
+- 初回は T61受信ソフトの「スマホ」画面のアドレス（Tailscale の 100.〜）と6桁のパスコードを入れる。以後は合鍵（キーチェーンに保存）でつながる。パスコードは保存しない。
 - アドレスは複数覚える。つながっている間に PC から一覧（`/api/addrs`）をもらい、テザリング（172.20.10.〜）と Tailscale だけを残す。続けて2回つながらなければ次のアドレスを試す。
 - 音は `/api/audio?since=番号`（16bit LE、最大約1秒待ち）を続けて取り、`T61Player` が鳴らす。交信の無い間は mixWithOthers で無音を流し続け、声が来たら重ねない設定でセッションを開き直して、ほかのアプリの音を止める。裏にいて止められないときは duckOthers で下げる。声が終わって設定で打った秒数（打つまでは3秒）で戻す（音楽は続きから）。「止める／下げる／そのまま」は設定で選べる。
 - `LivePlayback.stop()` は、鳴らしていないときは何もしないようにした（音声セッションはアプリに1つなので、BLE の接続状態が変わるたびに T61受信の音が切れるため）。
 - 追加：`T61Player.swift`、`T61Link.swift`、`T61ReceiverView.swift`。変更：`ContentView.swift`（受信機の画面との入れ替え）、`ReceiverView.swift`、`LivePlayback.swift`、`Info.plist`（横向き、UILaunchScreen）、`project.pbxproj`。
-- 走行位置（kp）：`T61Kilopost.swift`（計算）、`T61Location.swift`（GPS）、`t61_kp.json`（表）。「受信の記録に位置を付ける」がオンの間は、`/api/pos` でつないでいるパソコンにも5秒ごとに渡す（切れていた間のぶんは約2時間までためて、あとから渡す）。約210路線・約11,300km。標識の数字に合わせると、その前後の値も直る。
+- 走行位置（kp）：`T61Kilopost.swift`（計算）、`T61Location.swift`（GPS）、`t61_kp.json`（表）。「受信の記録に位置を付ける」がオンの間は、`/api/pos` でつないでいるパソコンにも5秒ごとに渡す（切れていた間のぶんは約2時間までためて、あとから渡す）。約210路線・約11,700km。標識の数字に合わせると、その前後の値も直る。
   - 表はビルドしなくても差し替えられる。つないだ時と10分ごとに `/api/kp?v=今の版` を見て、版（JSON の `v`）が新しければ受け取り、iPhone に残す。読めない表は使わない。`tune` で道の見分け方の加減（near、enterSpeed、enterCount、leaveCount、blindSec）も変えられる。
   - 標識で合わせた記録は、場所と標識の数字で残すので、表を替えても使える。「受信の記録に位置を付ける」がオンなら、パソコンにも渡す。
-  - `t61_kp.json` は、OpenStreetMap の上り下り別の線（© OpenStreetMap contributors、https://github.com/myaguchi225/mytm-master 経由）に、警察庁「交通事故統計情報のオープンデータ」2019〜2025年と国土交通省「国土数値情報（高速道路時系列データ）」2025年版（CC BY 4.0）から求めた kp を当てはめて加工したもの。このファイルのライセンスは ODbL 1.0（https://opendatacommons.org/licenses/odbl/1-0/）。
+  - `t61_kp.json` は、OpenStreetMap の上り下り別の線（© OpenStreetMap contributors、https://github.com/myaguchi225/mytm-master 経由）に、警察庁「交通事故統計情報のオープンデータ」2019〜2025年と国土交通省「国土数値情報（高速道路時系列データ）」2025年版（CC BY 4.0）、同省の道路台帳・道路基準点案内システムの資料から求めた kp を当てはめて加工したもの。このファイルのライセンスは ODbL 1.0（https://opendatacommons.org/licenses/odbl/1-0/）。

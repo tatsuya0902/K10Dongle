@@ -198,7 +198,7 @@ struct T61ReceiverView: View {
         switch location.status {
         case .denied: return "位置情報が許可されていません（iPhoneの設定で変更）"
         case .waiting: return "現在地を探しています"
-        default: return "高速道路の外、または表に無い道です"
+        default: return "高速道路の外、またはデータにない道路です"
         }
     }
 
@@ -395,9 +395,9 @@ struct T61ReceiverView: View {
         switch link.phase {
         case .online: break
         case .offline:
-            return ("つながりません", "受信は続いています。つながると戻ります", quiet, dim)
+            return ("接続できません", "受信は続いています。電波が戻れば自動で再接続します", quiet, dim)
         default:
-            return ("つないでいます", link.base ?? "", quiet, dim)
+            return ("接続中…", link.base ?? "", quiet, dim)
         }
         guard let l = link.state.lamp else {
             return link.state.isRunning ? ("待機中", "声が流れると光ります", quiet, dim)
@@ -541,7 +541,7 @@ struct T61CircleView: View {
     }
 }
 
-// MARK: - 接続先・暗証番号・設定
+// MARK: - 接続先・パスコード・設定
 
 struct T61SetupView: View {
     @ObservedObject var link: T61Link
@@ -552,7 +552,7 @@ struct T61SetupView: View {
             Form {
                 T61AddressSection(link: link)
                 Section {
-                    Button("つなぐ") { link.open() }
+                    Button("接続") { link.open() }
                         .disabled(T61Address.parse(link.hosts).isEmpty)
                 }
             }
@@ -577,7 +577,7 @@ struct T61AddressSection: View {
         } header: {
             Text("パソコンのアドレス")
         } footer: {
-            Text("T61受信ソフトの「スマホ」画面に出ている、Tailscale（100.で始まる方）を入れます。テザリングのアドレスは、一度つながれば自動で覚えて、つながらないときに切り替えます。空白で区切って複数入れることもできます。")
+            Text("T61受信ソフトの「スマホ」画面に出ている、Tailscale（100.で始まる方）を入れます。テザリングのアドレスは、一度接続すれば自動で覚えて、接続できないときに切り替えます。空白で区切って複数入れることもできます。")
         }
     }
 }
@@ -598,9 +598,9 @@ struct T61LoginView: View {
                     Spacer()
                     Button("接続先", action: onAddress)
                 }
-                Text("パソコンの「スマホ」画面に出ている\n6桁の暗証番号を入れてください")
+                Text("パソコンの「スマホ」画面に出ている\n6桁のパスコードを入力してください")
                     .multilineTextAlignment(.center)
-                TextField("暗証番号", text: $pin)
+                TextField("パスコード", text: $pin)
                     .keyboardType(.numberPad)
                     .multilineTextAlignment(.center)
                     .font(.system(size: 32, weight: .semibold))
@@ -642,8 +642,8 @@ struct T61SettingsView: View {
             Form {
                 Section {
                     Picker("交信中の音楽", selection: $link.others) {
-                        Text("止める").tag(T61Player.Others.stop)
-                        Text("下げる").tag(T61Player.Others.duck)
+                        Text("停止").tag(T61Player.Others.stop)
+                        Text("音量を下げる").tag(T61Player.Others.duck)
                         Text("そのまま").tag(T61Player.Others.keep)
                     }
                     HStack {
@@ -657,7 +657,7 @@ struct T61SettingsView: View {
                     }
                     .disabled(link.others == .keep)
                     if let routes = link.state.routes, !routes.isEmpty {
-                        Picker("鳴らす帯域", selection: Binding(
+                        Picker("再生する帯域", selection: Binding(
                             get: { link.state.route ?? 0 },
                             set: { link.command("route", $0) })) {
                                 ForEach(Array(routes.enumerated()), id: \.offset) { i, name in
@@ -668,7 +668,7 @@ struct T61SettingsView: View {
                 } header: {
                     Text("音")
                 } footer: {
-                    Text(link.listening ? "スマホから出力中（途切れ \(link.gaps)回）" : "スマホからは鳴らしていません")
+                    Text(link.listening ? "スマホから出力中（途切れ \(link.gaps)回）" : "スマホからは再生していません")
                 }
                 Section("画面") {
                     Toggle("開いている間は画面を消さない", isOn: $keepAwake)
@@ -688,16 +688,16 @@ struct T61SettingsView: View {
                         }
                     }
                 } footer: {
-                    Text("位置を送る先は、つないでいる自分のパソコンだけです。付けない設定にすると、iPhone の中だけで使います。「約」は手がかりの少ない道、「推定」はトンネルなどで GPS が切れている間の値です。kp は公開資料からの推定で、標識とずれることがあります。出典：© OpenStreetMap contributors（ODbL）、国土交通省 国土数値情報（CC BY 4.0）、警察庁 交通事故統計情報のオープンデータを加工")
+                    Text("位置を送る先は、接続中の自分のパソコンだけです。付けない設定にすると、iPhone の中だけで使います。「約」は手がかりの少ない道、「推定」はトンネルなどで GPS が切れている間の値です。kp は公開資料からの推定で、標識とずれることがあります。出典：© OpenStreetMap contributors（ODbL）、国土交通省 国土数値情報（CC BY 4.0）・道路台帳・道路基準点案内システム、警察庁 交通事故統計情報のオープンデータを加工")
                 }
                 Section {
-                    Button("録音を流して受信テスト") {
+                    Button("録音で受信テスト") {
                         link.command("replay")
                         dismiss()
                     }
                     .disabled(link.phase != .online || link.state.isRunning)
                 } footer: {
-                    Text("パソコンにある実際の交信を流します。最初の声までは約6秒です。")
+                    Text("パソコンにある実際の交信を再生します。最初の声までは約6秒です。")
                 }
                 ForEach(Array((link.state.bands ?? []).enumerated()), id: \.offset) { _, b in
                     Section(b.title ?? "") {
@@ -710,7 +710,7 @@ struct T61SettingsView: View {
                 T61AddressSection(link: link)
                 Section {
                     LabeledContent("今の接続先", value: link.base ?? "—")
-                    LabeledContent("鳴らす局", value: link.state.foot ?? "—")
+                    LabeledContent("再生する局", value: link.state.foot ?? "—")
                 }
             }
             .navigationTitle("設定")
