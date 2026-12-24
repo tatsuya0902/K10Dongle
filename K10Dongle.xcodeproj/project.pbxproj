@@ -32,6 +32,7 @@
 		5A1D0C6B8E2F4A7B9C0D1E0A /* LiveAudioController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C6B8E2F4A7B9C0D1E09 /* LiveAudioController.swift */; };
 		5A1D0C6B8E2F4A7B9C0D1E0C /* LivePlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C6B8E2F4A7B9C0D1E0B /* LivePlayback.swift */; };
 		98B5F5E9BC938F291E6C85B9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4B05BA051ABBE5D707E90E58 /* Assets.xcassets */; };
+		7A98C0DE0000000000000082 /* t61_kp.json in Resources */ = {isa = PBXBuildFile; fileRef = 7A98C0DE0000000000000081 /* t61_kp.json */; };
 		1278ED3033599AEA3390377E /* T61Decoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45F148EFD83F733DBBFB4C93 /* T61Decoder.swift */; };
 		0444BDE945E5D97C5DD9F40E /* T61Audio.swift in Sources */ = {isa = PBXBuildFile; fileRef = B37BB777340256A6918834DC /* T61Audio.swift */; };
 		7A98C0DE0000000000000002 /* T98Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0DE0000000000000001 /* T98Protocol.swift */; };
@@ -40,6 +41,8 @@
 		7A98C0DE00000000000000C2 /* T61Player.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0DE00000000000000C1 /* T61Player.swift */; };
 		7A98C0DE00000000000000D2 /* T61Link.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0DE00000000000000D1 /* T61Link.swift */; };
 		7A98C0DE00000000000000E2 /* T61ReceiverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0DE00000000000000E1 /* T61ReceiverView.swift */; };
+		7A98C0DE00000000000000F2 /* T61Kilopost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0DE00000000000000F1 /* T61Kilopost.swift */; };
+		7A98C0DE0000000000000092 /* T61Location.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0DE0000000000000091 /* T61Location.swift */; };
 		7A98C0DE0000000000000004 /* T98Export.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0DE0000000000000003 /* T98Export.swift */; };
 		7A98C0DF0000000000000002 /* SignalTrigger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A98C0DF0000000000000001 /* SignalTrigger.swift */; };
 		FEC5013338EA683CEAA64F61 /* McelpFixed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F54E8198E07B9DE95207FE6 /* McelpFixed.swift */; };
@@ -83,6 +86,7 @@
 		5A1D0C6B8E2F4A7B9C0D1E09 /* LiveAudioController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveAudioController.swift; sourceTree = "<group>"; };
 		5A1D0C6B8E2F4A7B9C0D1E0B /* LivePlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivePlayback.swift; sourceTree = "<group>"; };
 		4B05BA051ABBE5D707E90E58 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		7A98C0DE0000000000000081 /* t61_kp.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = t61_kp.json; sourceTree = "<group>"; };
 		0A7B65F3D61EA26CC8672638 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		45F148EFD83F733DBBFB4C93 /* T61Decoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T61Decoder.swift; sourceTree = "<group>"; };
 		B37BB777340256A6918834DC /* T61Audio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T61Audio.swift; sourceTree = "<group>"; };
@@ -92,6 +96,8 @@
 		7A98C0DE00000000000000C1 /* T61Player.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T61Player.swift; sourceTree = "<group>"; };
 		7A98C0DE00000000000000D1 /* T61Link.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T61Link.swift; sourceTree = "<group>"; };
 		7A98C0DE00000000000000E1 /* T61ReceiverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T61ReceiverView.swift; sourceTree = "<group>"; };
+		7A98C0DE00000000000000F1 /* T61Kilopost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T61Kilopost.swift; sourceTree = "<group>"; };
+		7A98C0DE0000000000000091 /* T61Location.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T61Location.swift; sourceTree = "<group>"; };
 		7A98C0DE0000000000000003 /* T98Export.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T98Export.swift; sourceTree = "<group>"; };
 		7A98C0DF0000000000000001 /* SignalTrigger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignalTrigger.swift; sourceTree = "<group>"; };
 		1F54E8198E07B9DE95207FE6 /* McelpFixed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McelpFixed.swift; sourceTree = "<group>"; };
@@ -162,6 +168,8 @@
 				7A98C0DE00000000000000C1 /* T61Player.swift */,
 				7A98C0DE00000000000000D1 /* T61Link.swift */,
 				7A98C0DE00000000000000E1 /* T61ReceiverView.swift */,
+				7A98C0DE00000000000000F1 /* T61Kilopost.swift */,
+				7A98C0DE0000000000000091 /* T61Location.swift */,
 				7A98C0DE0000000000000003 /* T98Export.swift */,
 				7A98C0DF0000000000000001 /* SignalTrigger.swift */,
 				1F54E8198E07B9DE95207FE6 /* McelpFixed.swift */,
@@ -177,6 +185,7 @@
 				A6BE1AC70CFFFD720C5FB80E /* McelpPostfilter.swift */,
 				5421A0A2BE8C39D0C139D1FF /* McelpDecoder.swift */,
 				4B05BA051ABBE5D707E90E58 /* Assets.xcassets */,
+				7A98C0DE0000000000000081 /* t61_kp.json */,
 				0A7B65F3D61EA26CC8672638 /* Info.plist */,
 			);
 			path = K10Dongle;
@@ -250,6 +259,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				98B5F5E9BC938F291E6C85B9 /* Assets.xcassets in Resources */,
+				7A98C0DE0000000000000082 /* t61_kp.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -292,6 +302,8 @@
 				7A98C0DE00000000000000C2 /* T61Player.swift in Sources */,
 				7A98C0DE00000000000000D2 /* T61Link.swift in Sources */,
 				7A98C0DE00000000000000E2 /* T61ReceiverView.swift in Sources */,
+				7A98C0DE00000000000000F2 /* T61Kilopost.swift in Sources */,
+				7A98C0DE0000000000000092 /* T61Location.swift in Sources */,
 				7A98C0DE0000000000000004 /* T98Export.swift in Sources */,
 				7A98C0DF0000000000000002 /* SignalTrigger.swift in Sources */,
 				FEC5013338EA683CEAA64F61 /* McelpFixed.swift in Sources */,

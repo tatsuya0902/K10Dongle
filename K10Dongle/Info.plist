@@ -26,6 +26,7 @@
 	<array>
 		<string>bluetooth-central</string>
 		<string>audio</string>
+		<string>location</string>
 	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>UV-K10 Pro 本体と Bluetooth で接続して、受信データを受け取るために使います。</string>
@@ -36,6 +37,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>走っている高速道路の名前とキロポストを画面に出すために使います。設定がオンの間は、受信の記録に付けるため、つないでいる自分のパソコンにも送ります。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>PCの受信アプリ（同じネットワーク・テザリング・Tailscale）を操作して、音を受け取るために使います。</string>
 	<key>UIFileSharingEnabled</key>

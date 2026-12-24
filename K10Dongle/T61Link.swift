@@ -218,6 +218,10 @@ final class T61Link: ObservableObject {
     @Published var holdSec: Double {
         didSet { UserDefaults.standard.set(holdSec, forKey: "t61.hold"); player.holdSec = holdSec }
     }
+    /// 位置をパソコンへ渡すための窓口（画面が入れる）
+    weak var location: T61Location?
+    /// パソコン側が古くて、位置を受け取れない
+    @Published private(set) var positionUnsupported = false
     /// 前に出ているか（裏では円を取らず、状態もゆっくりにする）
     var foreground = true
 
@@ -276,6 +280,12 @@ final class T61Link: ObservableObject {
             Task { [weak self] in
                 while !Task.isCancelled {
                     guard let wait = await Self.step(self, { await $0.pollAddresses() }) else { return }
+                    try? await Task.sleep(nanoseconds: wait)
+                }
+            },
+            Task { [weak self] in
+                while !Task.isCancelled {
+                    guard let wait = await Self.step(self, { await $0.sendPositions() }) else { return }
                     try? await Task.sleep(nanoseconds: wait)
                 }
             },
@@ -393,6 +403,21 @@ final class T61Link: ObservableObject {
             learn(list, port: url.port ?? T61Address.port)
         }
         return 30_000_000_000
+    }
+
+    /// たまった位置を渡す。切れていた間のぶんは、続けて送る。
+    private func sendPositions() async -> UInt64 {
+        let pause: UInt64 = 5_000_000_000
+        guard phase == .online, let location, let base, let url = URL(string: base), let key
+        else { return pause }
+        let points = location.batch()
+        if points.isEmpty { return pause }
+        let body: [String: Any] = ["now": Date().timeIntervalSince1970, "p": points]
+        let r = try? await http.send(url, "/api/pos", key: key, body: body, timeout: 6)
+        guard let r else { return pause }
+        if positionUnsupported != (r.status == 404) { positionUnsupported = r.status == 404 }
+        if r.status == 200 { location.sent(points.count) }
+        return r.status == 200 && points.count >= 300 ? 300_000_000 : pause
     }
 
     private func learn(_ list: [String], port: Int) {

@@ -10,6 +10,10 @@ struct T61ReceiverView: View {
     let onClose: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var link = T61Link()
+    @StateObject private var location = T61Location()
+    @AppStorage("t61.showKp") private var showKp = true
+    @AppStorage("t61.logPosition") private var logPosition = true
+    @State private var showingKp = false
     @State private var showingSettings = false
     @State private var askingStop = false
     @AppStorage("t61.keepAwake") private var keepAwake = true
@@ -39,18 +43,24 @@ struct T61ReceiverView: View {
         .foregroundStyle(T61Style.text)
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showingSettings) {
-            T61SettingsView(link: link, keepAwake: $keepAwake)
+            T61SettingsView(link: link, location: location,
+                            keepAwake: $keepAwake, showKp: $showKp, logPosition: $logPosition)
         }
+        .sheet(isPresented: $showingKp) { T61KpSheet(location: location) }
         .alert("受信を止めますか？", isPresented: $askingStop) {
             Button("停止", role: .destructive) { link.command("stop") }
             Button("やめる", role: .cancel) {}
         }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = keepAwake
+            link.location = location
+            location.logging = logPosition
             link.open()
+            if showKp || logPosition { location.start() }
         }
         .onDisappear {
             link.close()
+            location.stop()
             UIApplication.shared.isIdleTimerDisabled = false
         }
         .onChange(of: keepAwake) { _, on in
@@ -58,7 +68,17 @@ struct T61ReceiverView: View {
         }
         .onChange(of: scenePhase) { _, p in
             link.foreground = p == .active
+            // 記録しないときは、裏では位置を取らない（電池のため）
+            if p == .active, showKp || logPosition { location.start() }
+            if p == .background, !logPosition { location.stop() }
         }
+        .onChange(of: showKp) { _, _ in updateLocation() }
+        .onChange(of: logPosition) { _, _ in updateLocation() }
+    }
+
+    private func updateLocation() {
+        location.logging = logPosition
+        if showKp || logPosition { location.start() } else { location.stop() }
     }
 
     // MARK: 並び
@@ -69,8 +89,9 @@ struct T61ReceiverView: View {
             VStack(spacing: 6) {
                 topBar
                 lamp(nameSize: 46)
+                if showKp { kpRow }
                 syncRows
-                calls(6)
+                calls(showKp ? 4 : 6)
             }
             .frame(maxWidth: .infinity)
             VStack(spacing: 14) {
@@ -89,12 +110,13 @@ struct T61ReceiverView: View {
         VStack(spacing: 10) {
             topBar
             lamp(nameSize: 36)
+            if showKp { kpRow }
             syncRows
             operations
             circles(190)
             volume
             output
-            calls(7)
+            calls(showKp ? 5 : 7)
         }
         .padding(.horizontal, 12)
     }
@@ -141,6 +163,43 @@ struct T61ReceiverView: View {
         .frame(height: 128)
         .foregroundStyle(v.ink)
         .background(v.color, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    /// 走っている道と kp。押すと、標識の数字に合わせる画面を出す。
+    private var kpRow: some View {
+        Button { showingKp = true } label: {
+            HStack(spacing: 10) {
+                if let p = location.place {
+                    Text(p.road).font(.system(size: 20, weight: .semibold))
+                    Text(p.dir > 0 ? "下り" : "上り").font(.system(size: 17)).foregroundStyle(T61Style.sub)
+                    Spacer(minLength: 4)
+                    if p.guessed || !p.sure {
+                        Text(p.guessed ? "推定" : "約").font(.system(size: 15)).foregroundStyle(T61Style.sub)
+                    }
+                    Text(String(format: "%.1f", p.kp)).font(.system(size: 30, weight: .bold)).monospacedDigit()
+                    Text("kp").font(.system(size: 17)).foregroundStyle(T61Style.sub)
+                } else {
+                    Text(kpNote).font(.system(size: 15)).foregroundStyle(T61Style.sub)
+                    Spacer(minLength: 0)
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+            .background(T61Style.plate, in: RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var kpNote: String {
+        switch location.status {
+        case .denied: return "位置情報が許可されていません（iPhoneの設定で変更）"
+        case .waiting: return "現在地を探しています"
+        default: return "高速道路の外、または表に無い道です"
+        }
     }
 
     private var syncRows: some View {
@@ -569,7 +628,10 @@ struct T61LoginView: View {
 
 struct T61SettingsView: View {
     @ObservedObject var link: T61Link
+    @ObservedObject var location: T61Location
     @Binding var keepAwake: Bool
+    @Binding var showKp: Bool
+    @Binding var logPosition: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var before = ""
     /// 打っている途中の文字。数として読めたときだけ、その場で使う
@@ -612,6 +674,22 @@ struct T61SettingsView: View {
                     Toggle("開いている間は画面を消さない", isOn: $keepAwake)
                 }
                 Section {
+                    Toggle("走行位置（kp）を出す", isOn: $showKp)
+                    Toggle("受信の記録に位置を付ける", isOn: $logPosition)
+                    if logPosition {
+                        LabeledContent("パソコンに渡した位置",
+                                       value: link.positionUnsupported ? "パソコン側が古い版です"
+                                                                       : "\(location.sentCount)件")
+                    }
+                    if location.fixCount > 0 {
+                        Button("標識で合わせた記録を消す（\(location.fixCount)件）", role: .destructive) {
+                            location.clearFixes()
+                        }
+                    }
+                } footer: {
+                    Text("位置を送る先は、つないでいる自分のパソコンだけです。付けない設定にすると、iPhone の中だけで使います。「約」は両端と全長だけで合わせた道、「推定」はトンネルなどで GPS が切れている間の値です。道路の線と施設の位置：© OpenStreetMap contributors（ODbL）")
+                }
+                Section {
                     Button("録音を流して受信テスト") {
                         link.command("replay")
                         dismiss()
@@ -649,6 +727,51 @@ struct T61SettingsView: View {
             if let v = Self.seconds(t) { link.holdSec = v }
         }
         .onDisappear { if link.hosts != before { link.open() } }
+    }
+}
+
+/// 標識の数字に合わせる画面。
+struct T61KpSheet: View {
+    @ObservedObject var location: T61Location
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let p = location.place {
+                    Section {
+                        LabeledContent("今の表示", value: "\(p.road) \(p.dir > 0 ? "下り" : "上り") \(String(format: "%.1f", p.kp))kp")
+                        Button("今ちょうど \(Int(p.kp.rounded())).0 の標識") {
+                            location.calibrate(to: p.kp.rounded())
+                            dismiss()
+                        }
+                    } footer: {
+                        Text("緑の1kmごとの標識の横を通った瞬間に押すと、いちばん近い整数に合わせます。")
+                    }
+                    Section {
+                        HStack {
+                            TextField("標識の数字", text: $text).keyboardType(.decimalPad)
+                            Button("合わせる") {
+                                if let v = T61SettingsView.seconds(text) { location.calibrate(to: v) }
+                                dismiss()
+                            }
+                            .disabled(T61SettingsView.seconds(text) == nil)
+                        }
+                    } footer: {
+                        Text("1km以上ずれているときは、こちらに数字を入れてください。運転中は操作せず、同乗の方にお願いしてください。")
+                    }
+                } else {
+                    Text("高速道路を走っているときに使えます。")
+                }
+            }
+            .navigationTitle("kpを合わせる")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("閉じる") { dismiss() } }
+            }
+        }
+        .preferredColorScheme(.dark)
     }
 }
 
