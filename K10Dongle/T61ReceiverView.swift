@@ -678,16 +678,17 @@ struct T61SettingsView: View {
                     Toggle("受信の記録に位置を付ける", isOn: $logPosition)
                     if logPosition {
                         LabeledContent("パソコンに渡した位置",
-                                       value: link.positionUnsupported ? "パソコン側が古い版です"
+                                       value: link.positionUnsupported ? "パソコン側のソフトが古いです"
                                                                        : "\(location.sentCount)件")
                     }
+                    LabeledContent("kpデータ", value: location.tableVersion.map(T61KpTable.dateText) ?? "—")
                     if location.fixCount > 0 {
                         Button("標識で合わせた記録を消す（\(location.fixCount)件）", role: .destructive) {
                             location.clearFixes()
                         }
                     }
                 } footer: {
-                    Text("位置を送る先は、つないでいる自分のパソコンだけです。付けない設定にすると、iPhone の中だけで使います。「約」は両端と全長だけで合わせた道、「推定」はトンネルなどで GPS が切れている間の値です。道路の線と施設の位置：© OpenStreetMap contributors（ODbL）")
+                    Text("位置を送る先は、つないでいる自分のパソコンだけです。付けない設定にすると、iPhone の中だけで使います。「約」は手がかりの少ない道、「推定」はトンネルなどで GPS が切れている間の値です。kp は公開資料からの推定で、標識とずれることがあります。出典：© OpenStreetMap contributors（ODbL）、国土交通省 国土数値情報（CC BY 4.0）、警察庁 交通事故統計情報のオープンデータを加工")
                 }
                 Section {
                     Button("録音を流して受信テスト") {

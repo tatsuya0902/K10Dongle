@@ -15,6 +15,11 @@ final class T61Location: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// パソコンに渡し終えた位置の数
     @Published private(set) var sentCount = 0
 
+    /// 使っている kp の表の版（読み込む前は nil）
+    @Published private(set) var tableVersion: Int?
+    /// 標識で合わせた記録が、まだパソコンに渡っていないか
+    private(set) var fixesDirty = true
+
     /// 受信の記録に付けるため、位置をためるか。地図などを前に出して
     /// いる間も続ける。
     var logging = false {
@@ -44,8 +49,8 @@ final class T61Location: NSObject, ObservableObject, CLLocationManagerDelegate {
         if tracker == nil {
             // 表の読み込みは少し重いので、画面を止めないように裏で行う
             Task.detached(priority: .userInitiated) {
-                let table = T61KpTable.load()
-                await self.ready(table)
+                let table = T61KpTable.load(), own = T61KpTable.bundled()
+                await self.ready(table, own: own)
             }
         }
         begin()
@@ -103,10 +108,26 @@ final class T61Location: NSObject, ObservableObject, CLLocationManagerDelegate {
         save()
     }
 
-    private func ready(_ table: T61KpTable?) {
-        guard let table else { return }
+    /// パソコンから新しい表が届いた。読めて新しければ、その場で切り替える。
+    func receive(_ data: Data) async {
+        let table = await Task.detached(priority: .utility) { T61KpTable.save(data) }.value
+        guard let table, table.version > (tableVersion ?? -1) else { return }
+        tracker = T61KpTracker(table: table, fixes: tracker?.fixes ?? [])
+        tableVersion = table.version
+    }
+
+    /// 標識で合わせた記録（次の表づくりに使う）
+    func fixesToSend() -> [[Any]] {
+        (tracker?.fixes ?? []).map { [$0.road, $0.dir, $0.lat, $0.lon, $0.sign] as [Any] }
+    }
+
+    func fixesSent() { fixesDirty = false }
+
+    private func ready(_ table: T61KpTable?, own: T61KpTable?) {
+        guard let table, tracker == nil else { return }
         let d = UserDefaults.standard.data(forKey: Self.saved)
-        let fixes = d.flatMap { try? JSONDecoder().decode([T61KpTracker.Fix].self, from: $0) } ?? []
+        let fixes = d.map { T61KpTracker.fixes(from: $0, old: own) } ?? []
+        tableVersion = table.version
         tracker = T61KpTracker(table: table, fixes: fixes)
         fixCount = fixes.count
     }
@@ -114,6 +135,7 @@ final class T61Location: NSObject, ObservableObject, CLLocationManagerDelegate {
     private func save() {
         let f = tracker?.fixes ?? []
         fixCount = f.count
+        fixesDirty = true
         UserDefaults.standard.set(try? JSONEncoder().encode(f), forKey: Self.saved)
     }
 

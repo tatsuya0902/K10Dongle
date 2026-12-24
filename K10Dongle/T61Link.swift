@@ -289,6 +289,12 @@ final class T61Link: ObservableObject {
                     try? await Task.sleep(nanoseconds: wait)
                 }
             },
+            Task { [weak self] in
+                while !Task.isCancelled {
+                    guard let wait = await Self.step(self, { await $0.pollTable() }) else { return }
+                    try? await Task.sleep(nanoseconds: wait)
+                }
+            },
         ]
     }
 
@@ -411,13 +417,28 @@ final class T61Link: ObservableObject {
         guard phase == .online, let location, let base, let url = URL(string: base), let key
         else { return pause }
         let points = location.batch()
-        if points.isEmpty { return pause }
-        let body: [String: Any] = ["now": Date().timeIntervalSince1970, "p": points]
+        let fixes = location.logging && location.fixesDirty && location.tableVersion != nil
+        if points.isEmpty, !fixes { return pause }
+        var body: [String: Any] = ["now": Date().timeIntervalSince1970, "p": points]
+        if fixes { body["fixes"] = location.fixesToSend() }
         let r = try? await http.send(url, "/api/pos", key: key, body: body, timeout: 6)
         guard let r else { return pause }
         if positionUnsupported != (r.status == 404) { positionUnsupported = r.status == 404 }
-        if r.status == 200 { location.sent(points.count) }
+        if r.status == 200 {
+            location.sent(points.count)
+            if fixes { location.fixesSent() }
+        }
         return r.status == 200 && points.count >= 300 ? 300_000_000 : pause
+    }
+
+    /// パソコンに新しい kp の表があれば受け取る（つないだ時と、10 分ごと）。
+    private func pollTable() async -> UInt64 {
+        guard phase == .online, let location, let have = location.tableVersion,
+              let base, let url = URL(string: base), let key else { return 2_000_000_000 }
+        let r = try? await http.send(url, "/api/kp?v=\(have)", key: key, timeout: 20)
+        guard let r else { return 30_000_000_000 }
+        if r.status == 200 { await location.receive(r.data) }
+        return 600_000_000_000
     }
 
     private func learn(_ list: [String], port: Int) {
