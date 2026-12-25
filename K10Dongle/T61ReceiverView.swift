@@ -11,6 +11,8 @@ struct T61ReceiverView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var link = T61Link()
     @StateObject private var location = T61Location()
+    @StateObject private var live = T61LiveActivity()
+    @AppStorage("t61.carPlay") private var carPlay = true
     @AppStorage("t61.showKp") private var showKp = true
     @AppStorage("t61.logPosition") private var logPosition = true
     @State private var showingKp = false
@@ -44,7 +46,8 @@ struct T61ReceiverView: View {
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showingSettings) {
             T61SettingsView(link: link, location: location,
-                            keepAwake: $keepAwake, showKp: $showKp, logPosition: $logPosition)
+                            keepAwake: $keepAwake, showKp: $showKp, logPosition: $logPosition,
+                            carPlay: $carPlay, live: live)
         }
         .sheet(isPresented: $showingKp) { T61KpSheet(location: location) }
         .alert("受信を止めますか？", isPresented: $askingStop) {
@@ -57,8 +60,10 @@ struct T61ReceiverView: View {
             location.logging = logPosition
             link.open()
             if showKp || logPosition { location.start() }
+            if carPlay { live.start(link: link, location: location) }
         }
         .onDisappear {
+            live.stop()
             link.close()
             location.stop()
             UIApplication.shared.isIdleTimerDisabled = false
@@ -71,6 +76,9 @@ struct T61ReceiverView: View {
             // 記録しないときは、裏では位置を取らない（電池のため）
             if p == .active, showKp || logPosition { location.start() }
             if p == .background, !logPosition { location.stop() }
+        }
+        .onChange(of: carPlay) { _, on in
+            if on { live.start(link: link, location: location) } else { live.stop() }
         }
         .onChange(of: showKp) { _, _ in updateLocation() }
         .onChange(of: logPosition) { _, _ in updateLocation() }
@@ -676,6 +684,8 @@ struct T61SettingsView: View {
     @Binding var keepAwake: Bool
     @Binding var showKp: Bool
     @Binding var logPosition: Bool
+    @Binding var carPlay: Bool
+    @ObservedObject var live: T61LiveActivity
     @Environment(\.dismiss) private var dismiss
     @State private var before = ""
     /// 打っている途中の文字。数として読めたときだけ、その場で使う
@@ -714,8 +724,13 @@ struct T61SettingsView: View {
                 } footer: {
                     Text(link.listening ? "スマホから出力中（途切れ \(link.gaps)回）" : "スマホからは再生していません")
                 }
-                Section("画面") {
+                Section {
                     Toggle("開いている間は画面を消さない", isOn: $keepAwake)
+                    Toggle("CarPlayとロック画面に出す", isOn: $carPlay)
+                } header: {
+                    Text("画面")
+                } footer: {
+                    Text(live.problem ?? "走行位置と鳴っている局を小さく出します。CarPlayに出るのはiOS 26以降です。操作はiPhoneで行います。")
                 }
                 Section {
                     Toggle("走行位置（kp）を出す", isOn: $showKp)

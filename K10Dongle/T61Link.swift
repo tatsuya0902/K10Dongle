@@ -224,6 +224,8 @@ final class T61Link: ObservableObject {
     @Published private(set) var positionUnsupported = false
     /// 前に出ているか（裏では円を取らず、状態もゆっくりにする）
     var foreground = true
+    /// CarPlay・ロック画面に出しているか（裏でも状態をこまめに取る）
+    var live = false
 
     private let http = T61HTTP()
     private let player = T61Player()
@@ -365,7 +367,7 @@ final class T61Link: ObservableObject {
     // MARK: 取りに行く
 
     private func pollState() async -> UInt64 {
-        let pause: UInt64 = foreground ? 500_000_000 : 5_000_000_000
+        let pause: UInt64 = foreground ? 500_000_000 : live ? 1_000_000_000 : 5_000_000_000
         guard let base, let url = URL(string: base), let key else { return pause }
         do {
             let r = try await http.send(url, "/api/state", key: key, timeout: 4)
