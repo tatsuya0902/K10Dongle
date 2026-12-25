@@ -11,6 +11,8 @@ final class T61Location: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     @Published private(set) var status = Status.off
     @Published private(set) var place: T61KpTracker.Place?
+    /// 高速を離れた直後（接続路・休憩施設など）の、直前の道と kp
+    @Published private(set) var leftText: String?
     @Published private(set) var fixCount = 0
     /// パソコンに渡し終えた位置の数
     @Published private(set) var sentCount = 0
@@ -34,6 +36,7 @@ final class T61Location: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     private let manager = CLLocationManager()
     private var tracker: T61KpTracker?
+    private var here: CLLocationCoordinate2D?
     private var timer: Timer?
     private var wanted = false
     private static let saved = "t61.kpFixes"
@@ -94,6 +97,14 @@ final class T61Location: NSObject, ObservableObject, CLLocationManagerDelegate {
                        l.course.rounded(), p?.road ?? "", p?.dir ?? 0, p?.kp ?? -99,
                        p?.guessed ?? false] as [Any])
         if outbox.count > 7200 { outbox.removeFirst(outbox.count - 7200) }
+    }
+
+    /// 周波数（"399.41875 MHz" など）を、今の場所で使っていそうな会社。
+    func companies(_ freq: String?) -> [String] {
+        guard let here, let tracker,
+              let mhz = freq.flatMap({ $0.split(separator: " ").first }).flatMap({ Double($0) })
+        else { return [] }
+        return tracker.companies(mhz: mhz, lat: here.latitude, lon: here.longitude)
     }
 
     /// 標識の数字に合わせる。
@@ -158,12 +169,16 @@ final class T61Location: NSObject, ObservableObject, CLLocationManagerDelegate {
     private func show() {
         let p = tracker?.place
         if p != place { place = p }
+        let gone = here.flatMap { tracker?.leftNear(lat: $0.latitude, lon: $0.longitude) }
+        let text = gone.map { "\($0.road) \(String(format: "%.1f", $0.kp))kp から" }
+        if text != leftText { leftText = text }
         guard wanted, status != .denied else { return }
         if p != nil { status = .on } else if status == .on { status = .outside }
     }
 
     private func got(_ l: CLLocation) {
         guard wanted else { return }
+        if l.horizontalAccuracy >= 0 { here = l.coordinate }
         tracker?.update(lat: l.coordinate.latitude, lon: l.coordinate.longitude,
                         accuracy: l.horizontalAccuracy, speed: l.speed, course: l.course,
                         at: l.timestamp.timeIntervalSince1970)

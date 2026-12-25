@@ -91,7 +91,7 @@ struct T61ReceiverView: View {
                 lamp(nameSize: 46)
                 if showKp { kpRow }
                 syncRows
-                calls(showKp ? 4 : 6)
+                calls(showKp ? 2 : 6)
             }
             .frame(maxWidth: .infinity)
             VStack(spacing: 14) {
@@ -116,7 +116,7 @@ struct T61ReceiverView: View {
             circles(190)
             volume
             output
-            calls(showKp ? 5 : 7)
+            calls(showKp ? 3 : 7)
         }
         .padding(.horizontal, 12)
     }
@@ -150,11 +150,15 @@ struct T61ReceiverView: View {
             Text(v.title)
                 .font(.system(size: nameSize, weight: .bold))
                 .minimumScaleFactor(0.5)
-                .frame(height: nameSize * 1.3)
+                .frame(height: nameSize * 1.2)
             Text(v.detail)
                 .font(.system(size: 21))
                 .minimumScaleFactor(0.6)
-                .frame(height: 30)
+                .frame(height: 28)
+            Text(candidateText)
+                .font(.system(size: 17, weight: .semibold))
+                .minimumScaleFactor(0.6)
+                .frame(height: 22)
         }
         .lineLimit(1)
         .monospacedDigit()
@@ -165,33 +169,65 @@ struct T61ReceiverView: View {
         .background(v.color, in: RoundedRectangle(cornerRadius: 14))
     }
 
-    /// 走っている道と kp。押すと、標識の数字に合わせる画面を出す。
+    /// 走っている道と kp。運転中に一目で読めるよう、kp は大きく出す。
+    /// 押すと、標識の数字に合わせる画面を出す。
     private var kpRow: some View {
         Button { showingKp = true } label: {
             HStack(spacing: 10) {
                 if let p = location.place {
-                    Text(p.road).font(.system(size: 20, weight: .semibold))
-                    Text(p.dir > 0 ? "下り" : "上り").font(.system(size: 17)).foregroundStyle(T61Style.sub)
-                    Spacer(minLength: 4)
-                    if p.guessed || !p.sure {
-                        Text(p.guessed ? "推定" : "約").font(.system(size: 15)).foregroundStyle(T61Style.sub)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Text(p.road).font(.system(size: 26, weight: .bold))
+                            Text(p.dir > 0 ? "下り" : "上り").font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(T61Style.sub)
+                        }
+                        .frame(height: 36)
+                        tunnelText(p).frame(height: 26)
+                        Text(p.company ?? " ").font(.system(size: 15)).foregroundStyle(T61Style.sub)
+                            .frame(height: 20)
                     }
-                    Text(String(format: "%.1f", p.kp)).font(.system(size: 30, weight: .bold)).monospacedDigit()
-                    Text("kp").font(.system(size: 17)).foregroundStyle(T61Style.sub)
+                    Spacer(minLength: 4)
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text(p.guessed ? "推定" : p.sure ? " " : "約")
+                            .font(.system(size: 15)).foregroundStyle(T61Style.sub).frame(height: 18)
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(String(format: "%.1f", p.kp)).font(.system(size: 58, weight: .heavy))
+                                .monospacedDigit()
+                            Text("kp").font(.system(size: 22, weight: .semibold)).foregroundStyle(T61Style.sub)
+                        }
+                        .frame(height: 64)
+                    }
+                    .layoutPriority(1)
                 } else {
-                    Text(kpNote).font(.system(size: 15)).foregroundStyle(T61Style.sub)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(location.leftText == nil ? kpNote : "接続路・休憩施設など")
+                            .font(.system(size: location.leftText == nil ? 17 : 26, weight: .semibold))
+                        Text(location.leftText ?? " ").font(.system(size: 18)).foregroundStyle(T61Style.sub)
+                    }
                     Spacer(minLength: 0)
                 }
             }
             .lineLimit(1)
             .minimumScaleFactor(0.6)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .frame(maxWidth: .infinity)
-            .frame(height: 44)
+            .frame(height: 96)
             .background(T61Style.plate, in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func tunnelText(_ p: T61KpTracker.Place) -> some View {
+        let text: String
+        if let n = p.tunnel {
+            text = p.ahead <= 0 ? "\(n)の中" : "\(n)まで\(String(format: "%.1f", p.ahead))km"
+        } else {
+            text = " "
+        }
+        return Text(text)
+            .font(.system(size: 19, weight: .semibold))
+            .foregroundStyle(p.tunnel != nil && p.ahead <= 0 ? T61Style.play : T61Style.text)
     }
 
     private var kpNote: String {
@@ -388,6 +424,14 @@ struct T61ReceiverView: View {
         if link.phase != .online { return "未接続" }
         if !link.state.isRunning { return "停止中" }
         return band(i)?.lost == true ? "電波なし" : "待機中"
+    }
+
+    /// 位置と免許から見た会社の候補。電波の中身で分かった名前と食い違っても、両方出す
+    private var candidateText: String {
+        guard link.phase == .online, link.state.profile == "nexco", let l = link.state.lamp,
+              l.kind != "play" else { return " " }
+        let c = location.companies(l.freq)
+        return c.isEmpty ? " " : "候補　" + c.joined(separator: " ＞ ")
     }
 
     private var lampText: (title: String, detail: String, color: Color, ink: Color) {

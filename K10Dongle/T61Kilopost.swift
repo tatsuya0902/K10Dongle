@@ -36,6 +36,24 @@ final class T61KpTable {
         var roads: [R]
         var v: Int?
         var tune: Tune?
+        var tunnels: [Tunnel]?
+        var ops: [Operator]?
+        var lic: [String: [String: [String]]]?
+    }
+    /// トンネル。a と b は kp（a < b）。位置は数百 m ずれることがある
+    struct Tunnel: Decodable {
+        var r: String
+        var d: Int
+        var n: String
+        var a: Double
+        var b: Double
+    }
+    /// 道の受け持ちの会社。a 以上 b 未満の kp
+    struct Operator: Decodable {
+        var r: String
+        var a: Double
+        var b: Double
+        var c: String
     }
     /// 道の見分け方の加減。表と一緒に差し替えられる（無ければ既定値）
     struct Tune: Decodable {
@@ -51,6 +69,10 @@ final class T61KpTable {
     let version: Int
     let tune: Tune
     let roads: [Road]
+    private let tunnels: [Tunnel]
+    private let operators: [Operator]
+    /// 基地局側の周波数 → 会社 → 免許のある都道府県（総務省 無線局等情報）
+    private let licenses: [String: [String: [String]]]
     /// 0.02 度（約 2km）のます目 → (道, 線分)
     private var cells: [Int: [(Int32, Int32)]] = [:]
     private static let cell = 0.02
@@ -68,6 +90,9 @@ final class T61KpTable {
         }) else { throw Broken() }
         version = file.v ?? 0
         tune = file.tune ?? Tune()
+        tunnels = file.tunnels ?? []
+        operators = file.ops ?? []
+        licenses = file.lic ?? [:]
         roads = file.roads.map {
             Road(name: $0.n, dir: $0.d, sure: $0.s == 1,
                  lat: sum($0.a, 1e5), lon: sum($0.o, 1e5), kp: sum($0.k, 100))
@@ -135,6 +160,55 @@ final class T61KpTable {
         return (r.lat[i] + t * (r.lat[i + 1] - r.lat[i]), r.lon[i] + t * (r.lon[i + 1] - r.lon[i]))
     }
 
+    /// その場所の道を受け持つ会社
+    func company(road: String, kp: Double) -> String? {
+        operators.first { $0.r == road && $0.a <= kp && kp < $0.b }?.c
+    }
+
+    /// 今いるトンネル、無ければ進む先 5km までで一番近いトンネル。ahead は入口までの km（中なら 0）
+    func tunnel(road: String, dir: Int, kp: Double) -> (name: String, ahead: Double)? {
+        let own = tunnels.filter { $0.r == road && $0.d == dir }
+        if let t = own.first(where: { $0.a <= kp && kp <= $0.b }) { return (t.n, 0) }
+        return own.map { (name: $0.n, ahead: dir > 0 ? $0.a - kp : kp - $0.b) }
+            .filter { $0.ahead > 0 && $0.ahead <= 5 }
+            .min { $0.ahead < $1.ahead }
+    }
+
+    /// その周波数を近くで使っている会社。走っている道の会社が先頭、あとは近い順に 3 社まで。
+    /// 免許と場所からの候補で、電波の中身から決めたものではない。
+    func companies(mhz: Double, lat: Double, lon: Double, own: String?) -> [String] {
+        let base = mhz < 390 ? mhz + 16 : mhz          // 車両側は 16MHz 下
+        let c = cos(lat * .pi / 180) * 111
+        var near: [(name: String, km: Double)] = []
+        for (name, prefs) in licenses[String(format: "%.5f", base)] ?? [:] {
+            let km = prefs.compactMap { Self.prefectures[$0] }
+                .map { hypot(($0.0 - lat) * 111, ($0.1 - lon) * c) }.min() ?? .infinity
+            if km < 130 || name == own { near.append((name, km)) }
+        }
+        near.sort { ($0.name == own ? -1 : $0.km, $0.name) < ($1.name == own ? -1 : $1.km, $1.name) }
+        return near.prefix(3).map { $0.name }
+    }
+
+    /// 都道府県庁のおよその場所
+    private static let prefectures: [String: (Double, Double)] = [
+        "北海道": (43.06, 141.35), "青森県": (40.82, 140.74), "岩手県": (39.7, 141.15),
+        "宮城県": (38.27, 140.87), "秋田県": (39.72, 140.1), "山形県": (38.24, 140.36),
+        "福島県": (37.75, 140.47), "茨城県": (36.34, 140.45), "栃木県": (36.57, 139.88),
+        "群馬県": (36.39, 139.06), "埼玉県": (35.86, 139.65), "千葉県": (35.61, 140.12),
+        "東京都": (35.69, 139.69), "神奈川県": (35.45, 139.64), "新潟県": (37.9, 139.02),
+        "富山県": (36.7, 137.21), "石川県": (36.59, 136.63), "福井県": (36.07, 136.22),
+        "山梨県": (35.66, 138.57), "長野県": (36.65, 138.18), "岐阜県": (35.39, 136.72),
+        "静岡県": (34.98, 138.38), "愛知県": (35.18, 136.91), "三重県": (34.73, 136.51),
+        "滋賀県": (35.0, 135.87), "京都府": (35.02, 135.76), "大阪府": (34.69, 135.52),
+        "兵庫県": (34.69, 135.18), "奈良県": (34.69, 135.83), "和歌山県": (34.23, 135.17),
+        "鳥取県": (35.5, 134.24), "島根県": (35.47, 133.05), "岡山県": (34.66, 133.93),
+        "広島県": (34.4, 132.46), "山口県": (34.19, 131.47), "徳島県": (34.07, 134.56),
+        "香川県": (34.34, 134.04), "愛媛県": (33.84, 132.77), "高知県": (33.56, 133.53),
+        "福岡県": (33.61, 130.42), "佐賀県": (33.25, 130.3), "長崎県": (32.74, 129.87),
+        "熊本県": (32.79, 130.74), "大分県": (33.24, 131.61), "宮崎県": (31.91, 131.42),
+        "鹿児島県": (31.56, 130.56), "沖縄県": (26.21, 127.68),
+    ]
+
     private static func index(_ v: Double) -> Int { Int((v / cell).rounded(.down)) }
 
     /// 近くの道を、道ごとに 1 つずつ返す。course（進む向き、北 0・時計回り）が
@@ -176,6 +250,11 @@ final class T61KpTracker {
         var sure: Bool
         /// GPS が切れていて、速さから進めた値か
         var guessed: Bool
+        /// 受け持ちの会社
+        var company: String?
+        /// 今いる、または次のトンネル。ahead は入口までの km（中なら 0）
+        var tunnel: String?
+        var ahead = 0.0
     }
     /// 標識で合わせた記録。表を差し替えても使えるように、場所と
     /// 標識の数字で残し、足す量は今の表に当てはめて計算し直す。
@@ -212,6 +291,10 @@ final class T61KpTracker {
     private var seen: Double?          // 最後に道に合った時刻
     private var candidate: (road: Int, count: Int)?
     private var misses = 0
+    /// 最後に高速の上にいた場所。料金所を出ずに渋滞で入り直したときに使う
+    private var last: (lat: Double, lon: Double)?
+    /// 道から外れたあとの、直前の道の名前と kp（接続路・休憩施設の表示用）
+    private(set) var left: (road: String, kp: Double)?
 
     init(table: T61KpTable, fixes: [Fix] = []) {
         self.table = table
@@ -255,20 +338,26 @@ final class T61KpTracker {
             candidate = nil
             if v >= 0 { speed = v }
             seen = now
+            last = (lat, lon)
             publish(guessed: false)
             return
         }
         if let h = hits.first {
             candidate = candidate?.road == h.road ? (h.road, candidate!.count + 1) : (h.road, 1)
             // 新しく道に入るときは、高速の速さ（約 45km/h）で続けて合ったときだけ
-            if moving, v > (road == nil ? table.tune.enterSpeed ?? 12.5 : 4),
-               candidate!.count >= table.tune.enterCount ?? 4 {
+            let fast = moving && v > (road == nil ? table.tune.enterSpeed ?? 12.5 : 4)
+                && candidate!.count >= table.tune.enterCount ?? 4
+            // JCT や休憩施設のすぐ先なら、渋滞でゆっくりでも、線にぴったり続けて合えば入る
+            let slow = road == nil && moving && h.meters <= 30 && candidate!.count >= 10
+                && isNearLast(lat, lon)
+            if fast || slow {
                 road = h.road
                 raw = h.kp
                 misses = 0
                 candidate = nil
                 speed = v
                 seen = now
+                last = (lat, lon)
                 publish(guessed: false)
                 return
             }
@@ -302,7 +391,25 @@ final class T61KpTracker {
         place?.kp = sign
     }
 
+    /// 最後に高速の上にいた所から 1.5km 以内か
+    private func isNearLast(_ lat: Double, _ lon: Double) -> Bool {
+        guard let last else { return false }
+        return hypot((lat - last.lat) * 111.13,
+                     (lon - last.lon) * 111.32 * cos(lat * .pi / 180)) < 1.5
+    }
+
+    /// 高速を離れてからの表示に使う。遠くへ行ったら nil
+    func leftNear(lat: Double, lon: Double) -> (road: String, kp: Double)? {
+        road == nil && isNearLast(lat, lon) ? left : nil
+    }
+
+    /// その周波数の会社の候補
+    func companies(mhz: Double, lat: Double, lon: Double) -> [String] {
+        table.companies(mhz: mhz, lat: lat, lon: lon, own: place?.company)
+    }
+
     private func leave() {
+        if let place { left = (place.road, place.kp) }
         road = nil
         place = nil
         candidate = nil
@@ -315,8 +422,12 @@ final class T61KpTracker {
         let r = table.roads[road], k = kp ?? raw
         let own = shifts.filter { $0.road == road }.sorted { $0.kp < $1.kp }
         shown = k
-        place = Place(road: r.name, dir: r.dir, kp: max(0, k + Self.shift(own, k)),
-                      sure: r.sure || own.contains { abs($0.kp - k) < 10 }, guessed: guessed)
+        let real = max(0, k + Self.shift(own, k))
+        let tunnel = table.tunnel(road: r.name, dir: r.dir, kp: k)
+        place = Place(road: r.name, dir: r.dir, kp: real,
+                      sure: r.sure || own.contains { abs($0.kp - k) < 10 }, guessed: guessed,
+                      company: table.company(road: r.name, kp: k),
+                      tunnel: tunnel?.name, ahead: tunnel?.ahead ?? 0)
     }
 
     /// 合わせた記録から足す量。間は距離で割り振り、外側は 20km かけて 0 に戻す。
