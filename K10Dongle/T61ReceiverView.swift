@@ -152,29 +152,51 @@ struct T61ReceiverView: View {
         .frame(height: 46)
     }
 
+    /// 声が出ると色が付く枠。大きさは固定で、中の行は上下の余白が同じになるように中央へ置く。
+    /// 使わない行は場所を取らない（空の行を残すと、中身が上に寄って見える）。
     private func lamp(nameSize: CGFloat) -> some View {
         let v = lampText
+        let extra = candidateText.trimmingCharacters(in: .whitespaces)
         return VStack(spacing: 2) {
-            Text(v.title)
-                .font(.system(size: nameSize, weight: .bold))
-                .minimumScaleFactor(0.5)
-                .frame(height: nameSize * 1.2)
-            Text(v.detail)
-                .font(.system(size: 21))
-                .minimumScaleFactor(0.6)
-                .frame(height: 28)
-            Text(candidateText)
-                .font(.system(size: 17, weight: .semibold))
-                .minimumScaleFactor(0.6)
-                .frame(height: 22)
+            if v.unit.isEmpty {
+                lampLine(v.title, nameSize, .bold, least: 0.5)
+            } else {
+                lampLine(v.title, nameSize * 0.72, .bold, least: 0.5)
+                lampLine(v.unit, 27, .bold, least: 0.5)
+            }
+            if !v.detail.trimmingCharacters(in: .whitespaces).isEmpty {
+                lampLine(v.detail, v.unit.isEmpty ? 21 : 18, .regular, least: 0.6)
+            }
+            if !extra.isEmpty { lampLine(extra, 17, .semibold, least: 0.6) }
         }
-        .lineLimit(1)
         .monospacedDigit()
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
         .frame(height: 128)
         .foregroundStyle(v.ink)
         .background(v.color, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func lampLine(_ text: String, _ size: CGFloat, _ weight: Font.Weight,
+                          least: CGFloat) -> some View {
+        Text(text)
+            .font(.system(size: size, weight: weight))
+            .lineLimit(1)
+            .minimumScaleFactor(least)
+            .frame(height: (size * 1.25).rounded())
+    }
+
+    /// 消防の局名を、本部の名前と、車両名・番号（推定のときは波の名前）に分ける。
+    /// 「大阪市消防局 救急 平野123」→ 2段。空白の無い名前は1段のまま。
+    static func splitName(_ name: String) -> (team: String, unit: String) {
+        var rest = name, mark = ""
+        if rest.hasPrefix("推定　") {
+            mark = "推定"
+            rest = String(rest.dropFirst(3))
+        }
+        let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
+        let unit = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
+        return (parts.first ?? rest, [mark, unit].filter { !$0.isEmpty }.joined(separator: "　"))
     }
 
     /// 走っている道と kp。運転中に一目で読めるよう、kp は大きく出す。
@@ -442,25 +464,28 @@ struct T61ReceiverView: View {
         return c.isEmpty ? " " : "候補　" + c.joined(separator: " ＞ ")
     }
 
-    private var lampText: (title: String, detail: String, color: Color, ink: Color) {
+    private var lampText: (title: String, unit: String, detail: String, color: Color, ink: Color) {
         let quiet = T61Style.idle, dim = T61Style.idleInk
         switch link.phase {
         case .online: break
         case .offline:
-            return ("接続できません", "受信は続いています。電波が戻れば自動で再接続します", quiet, dim)
+            return ("接続できません", "", "受信は続いています。電波が戻れば自動で再接続します", quiet, dim)
         default:
-            return ("接続中…", link.base ?? "", quiet, dim)
+            return ("接続中…", "", link.base ?? "", quiet, dim)
         }
         guard let l = link.state.lamp else {
-            return link.state.isRunning ? ("待機中", "声が流れると光ります", quiet, dim)
-                                        : ("停止中", " ", quiet, dim)
+            return link.state.isRunning ? ("待機中", "", "声が流れると光ります", quiet, dim)
+                                        : ("停止中", "", " ", quiet, dim)
         }
         let name = l.name ?? "", freq = l.freq ?? "", play = l.kind == "play"
         let title = !name.isEmpty ? name : play ? "記録を再生中" : freq
         let detail = [l.side ?? "", name.isEmpty ? "" : freq]
             .filter { !$0.isEmpty }.joined(separator: "　")
-        if play { return (title, detail, T61Style.play, .black) }
-        return (title, detail, l.kind == "car" ? T61Style.car : T61Style.base, .white)
+        if play { return (title, "", detail, T61Style.play, .black) }
+        // 消防は、本部の名前と車両名・番号を2段に分ける。高速は会社と道の名前なので分けない
+        let two = link.state.profile == "nexco" || name.isEmpty ? (team: title, unit: "")
+                                                                : Self.splitName(name)
+        return (two.team, two.unit, detail, l.kind == "car" ? T61Style.car : T61Style.base, .white)
     }
 }
 
