@@ -654,7 +654,7 @@ struct T61AddressSection: View {
         } header: {
             Text("パソコンのアドレス")
         } footer: {
-            Text("T61受信ソフトの「スマホ」画面に出ている、Tailscale（100.で始まる方）を入れます。テザリングのアドレスは、一度接続すれば自動で覚えて、接続できないときに切り替えます。空白で区切って複数入れることもできます。")
+            Text("T61受信ソフトの「スマホ」画面に出ている、Tailscale（100.で始まる方）を入れます。テザリングのアドレスは、一度接続すれば自動で覚えて、テザリング中だけ使います。空白で区切って複数入れることもできます。")
         }
     }
 }
@@ -793,8 +793,14 @@ struct T61SettingsView: View {
                 }
                 T61AddressSection(link: link)
                 Section {
-                    LabeledContent("今の接続先", value: link.base ?? "—")
+                    LabeledContent(link.phase == .online ? "今の接続先" : "接続を試している先",
+                                   value: link.base ?? "—")
                     LabeledContent("再生する局", value: link.state.foot ?? "—")
+                    if !link.learned.isEmpty {
+                        Button("自動で覚えたアドレスを消す（\(link.learned.count)件）", role: .destructive) {
+                            link.forgetAddresses()
+                        }
+                    }
                 }
             }
             .navigationTitle("設定")

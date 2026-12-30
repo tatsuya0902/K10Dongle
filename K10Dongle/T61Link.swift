@@ -157,13 +157,44 @@ enum T61Address {
             || (n[0] == 100 && (64...127).contains(n[1]))
     }
 
-    /// 試す順。前回つながった所、テザリング、入力した所、Tailscale。
-    static func order(last: String?, typed: [String], learned: [String]) -> [String] {
-        let all = typed + learned
+    /// 試す順。前回つながった所、テザリング、入力した所、覚えた所。
+    /// テザリングの住所は、いまテザリングしていなければ使わない
+    /// （覚えた住所が残っていても、つながらない所を試して待たされないように）。
+    static func order(last: String?, typed: [String], learned: [String],
+                      tethering: Bool) -> [String] {
+        let all = (typed + learned).filter { tethering || !isTether($0) }
         var out: [String] = []
         let sorted = all.filter { $0 == last } + all.filter(isTether) + all
         for a in sorted where !out.contains(a) { out.append(a) }
         return out
+    }
+
+    /// 覚えておく住所。Tailscale は今の一覧にあるものだけ、テザリングは
+    /// 新しい順に 2 つまで（離れている間も残すのはテザリングだけ）。
+    static func merge(new list: [String], port: Int, old: [String]) -> [String] {
+        let now = list.filter(usable).map { "http://\($0):\(port)" }
+        guard !now.isEmpty else { return old }
+        var tether = now.filter(isTether)
+        for a in old where isTether(a) && !tether.contains(a) { tether.append(a) }
+        return now.filter { !isTether($0) } + tether.prefix(2)
+    }
+
+    /// このiPhoneが、いまテザリングの網（172.20.10.〜）を持っているか。
+    static func tethering() -> Bool {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return false }
+        defer { freeifaddrs(list) }
+        var p = list
+        while let i = p {
+            if let a = i.pointee.ifa_addr, a.pointee.sa_family == sa_family_t(AF_INET) {
+                let ip = a.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                    UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
+                }
+                if ip >> 8 == 0xAC140A { return true }      // 172.20.10
+            }
+            p = i.pointee.ifa_next
+        }
+        return false
     }
 }
 
@@ -230,7 +261,7 @@ final class T61Link: ObservableObject {
     private let http = T61HTTP()
     private let player = T61Player()
     private var key: String?
-    private var learned: [String]
+    @Published private(set) var learned: [String]
     private var fails = 0
     private var tasks: [Task<Void, Never>] = []
     private var audioTask: Task<Void, Never>?
@@ -252,14 +283,17 @@ final class T61Link: ObservableObject {
 
     private var candidates: [String] {
         T61Address.order(last: UserDefaults.standard.string(forKey: "t61.last"),
-                         typed: T61Address.parse(hosts), learned: learned)
+                         typed: T61Address.parse(hosts), learned: learned,
+                         tethering: T61Address.tethering())
     }
 
     // MARK: 始まりと終わり
 
     func open() {
         close()
-        guard !T61Address.parse(hosts).isEmpty, let first = candidates.first else {
+        // 入力した所がテザリングの住所だけで、今はテザリングしていないときも、画面は開いて待つ
+        let typed = T61Address.parse(hosts)
+        guard let first = candidates.first ?? typed.first, !typed.isEmpty else {
             phase = .setup
             return
         }
@@ -368,6 +402,10 @@ final class T61Link: ObservableObject {
 
     private func pollState() async -> UInt64 {
         let pause: UInt64 = foreground ? 500_000_000 : live ? 1_000_000_000 : 5_000_000_000
+        // テザリングが切れたら、時間切れを待たずに別の住所へ移る
+        if let now = base, T61Address.isTether(now), !T61Address.tethering() {
+            move(to: candidates.first)
+        }
         guard let base, let url = URL(string: base), let key else { return pause }
         do {
             let r = try await http.send(url, "/api/state", key: key, timeout: 4)
@@ -444,10 +482,7 @@ final class T61Link: ObservableObject {
     }
 
     private func learn(_ list: [String], port: Int) {
-        // 前に知ったテザリングの住所は、今つないでいなくても残す（新しい順に 4 つまで）
-        var merged = list.filter(T61Address.usable).map { "http://\($0):\(port)" }
-        for a in learned where !merged.contains(a) { merged.append(a) }
-        learned = Array(merged.prefix(4))
+        learned = T61Address.merge(new: list, port: port, old: learned)
         UserDefaults.standard.set(learned, forKey: "t61.learned")
     }
 
@@ -467,9 +502,21 @@ final class T61Link: ObservableObject {
         guard fails % 2 == 0 else { return }
         // 2 回続けてだめなら、次の住所を試す
         let c = candidates
-        guard c.count > 1 else { return }
         let i = c.firstIndex(of: from) ?? -1
-        base = c[(i + 1) % c.count]
+        if !c.isEmpty { move(to: c[(i + 1) % c.count]) }
+    }
+
+    private func move(to next: String?) {
+        guard let next, next != base else { return }
+        base = next
+    }
+
+    /// 自動で覚えた住所と、前回つながった所を消す（入力した住所と合鍵は残す）。
+    func forgetAddresses() {
+        learned = []
+        UserDefaults.standard.removeObject(forKey: "t61.learned")
+        UserDefaults.standard.removeObject(forKey: "t61.last")
+        open()
     }
 
     private func lockedOut() {
